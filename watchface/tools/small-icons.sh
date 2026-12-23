@@ -1,0 +1,48 @@
+#!/bin/bash
+# Position arrows of the overview, the weather icons, the north sign and the icons of the settings: small-icons.sh dark|light <out folder>
+set -eu
+OUT="$2"
+if [ "$1" = dark ]; then C='#C3C8D1'; B='#000000'; W='#FFFFFF'; P='#1B1F27'; E='#7D8490'; G='#9AA0AA'; Y='#FFC800'; else C='#4A515C'; B='#F6F4EE'; W='#15181D'; P='#E2DFD6'; E='#6B7280'; G='#5B626E'; Y='#A85400'; fi
+draw() { rsvg-convert -o "$OUT/$1.png"; }
+# White edge as on the map, and a dark line around it: readable on a blue trail and on a pale map.
+for i in $(seq 0 15); do
+  for k in "o #2F6BFF" "q #7F7F7F"; do
+    set -- $k
+    draw "$1$i" <<< "<svg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 48 48'><g transform='rotate($(bc <<< "$i*22.5") 24 24) translate(24 24) scale(0.94) translate(-24 -24)' stroke-linejoin='round'>
+<path d='M24,7 L37,39 L24,31 L11,39 Z' fill='none' stroke='#15181D' stroke-width='11'/><path d='M24,7 L37,39 L24,31 L11,39 Z' fill='$2' stroke='#FFFFFF' stroke-width='7' paint-order='stroke'/></g></svg>"
+  done
+done
+# Each weather icon in two sizes: x 36 pixels for Trip, with the drawing in the upper right corner, and y 26 pixels for Ahead.
+icon() {
+  local svg="<svg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22' fill='none' stroke='$C' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>$2</svg>"
+  rsvg-convert -w 36 -h 36 <<< "$svg" | magick - -background none -trim +repage -gravity NorthEast -extent 36x36 "$OUT/x$1.png"
+  rsvg-convert -w 26 -h 26 -o "$OUT/y$1.png" <<< "$svg"
+}
+cloud() { echo "<path transform='translate(0,$1)' d='M6,14 H16 A4,4 0 0 0 16.5,6.2 A5.5,5.5 0 0 0 6,6.2 A4,4 0 0 0 6,14 Z' $2/>"; }
+FILL="fill='$C'"
+icon c "<circle cx='11' cy='11' r='4' $FILL/><path d='M11,1.5 V4 M11,18 V20.5 M1.5,11 H4 M18,11 H20.5 M4.3,4.3 L6,6 M16,16 L17.7,17.7 M4.3,17.7 L6,16 M16,6 L17.7,4.3'/>"
+icon p "<circle cx='14.5' cy='7.5' r='3.5' $FILL/><path d='M14.5,1 V1.6 M20.4,7.5 H21 M19,3 L18.7,3.3'/><g stroke='$B' stroke-width='5'>$(cloud 5 "fill='$B'")</g>$(cloud 5 "$FILL")"
+icon o "$(cloud 3 "$FILL")"
+icon r "$(cloud -1 "$FILL")<path d='M7,16.5 L6,20 M11.5,16.5 L10.5,20 M16,16.5 L15,20'/>"
+icon s "$(cloud -1 "$FILL")<g stroke='none' $FILL><circle cx='6' cy='17' r='1.5'/><circle cx='11' cy='19.5' r='1.5'/><circle cx='16' cy='17' r='1.5'/></g>"
+icon l "$(cloud -1 "$FILL")<path d='M7,16.5 L6,20 M16,16.5 L15,20'/><circle cx='11' cy='18.5' r='1.5' stroke='none' $FILL/>"
+icon t "$(cloud -1 "$FILL")<path d='M12.5,9 L6.5,16.5 H10.5 L9,22 L15.5,14 H11.5 Z' stroke='$B' stroke-width='2.5' $FILL/>"
+icon f "<path d='M3,5 H19 M5,9 H17 M3,13 H19 M6,17 H16'/>"
+icon w "<path d='M2,8 H13 A3,3 0 1 0 10,5 M2,12 H17 A3,3 0 1 1 14,15.5 M2,16 H9'/>"
+# The north sign of the map, for each side of the world that can be up.
+for a in 0 90 180 270; do
+  draw "z$a" <<< "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><circle cx='20' cy='20' r='18' fill='$B' stroke='$E' stroke-width='2'/><g transform='rotate(-$a 20 20)'><path d='M20,6 L25,20 H15 Z' fill='#FF3B30'/><path d='M20,34 L25,20 H15 Z' fill='$G'/></g></svg>"
+done
+# Which way a place near the route is. Yellow, because the white arrows say where to walk.
+for i in $(seq 0 15); do
+  draw "j$i" <<< "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30' fill='none' stroke='$Y' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'><g transform='rotate($(bc <<< "$i*22.5") 15 15)'><path d='M15,3 V27 M6.500,11.500 L15,3 L23.500,11.500'/></g></svg>"
+done
+# Settings: map that follows the route, north up, GPS, vibration on and off.
+big() { draw "$1" <<< "<svg xmlns='http://www.w3.org/2000/svg' width='44' height='44' fill='none' stroke='$W' stroke-width='3.7' stroke-linecap='round' stroke-linejoin='round'>$2</svg>"; }
+phone="<rect x='14.5' y='6' width='15' height='32' rx='4'/>"
+big sa "<path d='M22,2.6 L37.8,40.5 L22,31.7 L6.2,40.5 Z' fill='$W' stroke='none'/>"
+big sn "<path d='M22,1.8 L30,22 H14 Z' fill='#FF3B30' stroke='none'/><path d='M22,42.2 L30,22 H14 Z' fill='$W' stroke='none'/>"
+big sg "<circle cx='22' cy='22' r='12'/><circle cx='22' cy='22' r='4.4' fill='$W' stroke='none'/><path d='M22,2 V9 M22,35 V42 M2,22 H9 M35,22 H42'/>"
+big sv "$phone<path d='M8.8,14 V30 M35.2,14 V30 M3,18.5 V25.5 M41,18.5 V25.5'/>"
+big so "$phone<path d='M5,39 L39,5' stroke='$P' stroke-width='11'/><path d='M5,39 L39,5'/>"
+for f in "$OUT"/{o,q,j}[0-9]*.png "$OUT"/[xy][cporsltfw].png "$OUT"/z{0,90,180,270}.png "$OUT"/s{a,n,g,v,o}.png; do magick "$f" -depth 8 "PNG32:$f"; done

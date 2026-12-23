@@ -1,0 +1,373 @@
+package dev.bandnav.phone
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.core.graphics.withRotation
+import dev.bandnav.core.Forecast
+import dev.bandnav.core.Gps
+import dev.bandnav.core.MapChoice
+import dev.bandnav.core.Mark
+import dev.bandnav.core.Pos
+import dev.bandnav.core.Overview
+import dev.bandnav.core.TileGrid
+import dev.bandnav.core.Trail
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import kotlin.math.atan2
+import kotlin.math.floor
+import kotlin.math.hypot
+
+/** The screens of the watchface. The map is always there, the others can be left out. */
+enum class Page(val title: String) { MAP("Map"), OVERVIEW("Overview"), AHEAD("Ahead"), TRIP("Trip"), SETTINGS("Settings") }
+
+fun Look.pages(): List<Page> = listOfNotNull(
+    Page.MAP, Page.OVERVIEW.takeIf { overview }, Page.AHEAD.takeIf { ahead }, Page.TRIP.takeIf { trip }, Page.SETTINGS.takeIf { settings },
+)
+
+/** A tile of the map and the place of its left top corner on the screen, before the turn of its picture. */
+class Placed(val id: Int, val x: Int, val y: Int)
+
+/** Draws the screens of the watchface in its own pixels, 336 x 480. Places and sizes are those of hike.lua. */
+class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val band: BandRoute) {
+    private val route = pictures.route
+    private val theme = pictures.scheme.theme
+    private val base = pictures.scheme.base
+    private val total = route.metres
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val label = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { typeface = Typeface.create("sans-serif", Typeface.NORMAL) }
+    private val picture = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+
+    private val follow = pictures.look.map != MapChoice.NORTH
+    private val maps = route.maps(pictures.look.map)
+    private val start = LocalDate.now().atTime(LocalTime.of(9, 0)).atZone(ZoneId.systemDefault()).toEpochSecond()
+    var forecast: Forecast = BandText.example(start)
+
+    /** The side of the world that is up, in degrees. */
+    fun up(along: Double): Int = if (!follow) 0 else route.plan.lastOrNull { along + 5 >= it.from }?.up ?: 0
+
+    /** Where you are on the screen: lower on the map that follows the route, unless a panel covers that part. */
+    fun markerY(panel: Boolean = false) = if (follow && !(panel && flat != null)) MY_AHEAD else MY
+
+    /** The tiles seen at a place of the route, as draw_map of hike.lua finds them. */
+    fun placed(along: Double, panel: Boolean = false, margin: Int = 0): List<Placed> {
+        val p = route.path.at(along)
+        val g = route.tiles
+        val up = up(along)
+        val size = TileGrid.TILE
+        val x = (p.x - g.left) / TileGrid.MPP
+        val y = (g.top - p.y) / TileGrid.MPP
+        val px = when (up) { 90 -> y; 180 -> g.cols * size - x; 270 -> g.rows * size - y; else -> x }
+        val py = when (up) { 90 -> g.cols * size - x; 180 -> g.rows * size - y; 270 -> x; else -> y }
+        val cols = if (up % 180 == 0) g.cols else g.rows
+        val rows = if (up % 180 == 0) g.rows else g.cols
+        val left = floor(px - MX + 0.5).toInt()
+        val top = floor(py - markerY(panel) + 0.5).toInt()
+        val have = (if (up == 0) maps.tiles else maps.turned[up].orEmpty()).toHashSet()
+        return buildList {
+            for (r in maxOf(0, (top - margin).floorDiv(size))..minOf(rows - 1, (top + H - 1 + margin).floorDiv(size)))
+                for (c in maxOf(0, (left - margin).floorDiv(size))..minOf(cols - 1, (left + W - 1 + margin).floorDiv(size))) {
+                    val row = when (up) { 90 -> c; 180 -> g.rows - 1 - r; 270 -> g.rows - 1 - c; else -> r }
+                    val col = when (up) { 90 -> g.cols - 1 - r; 180 -> g.cols - 1 - c; 270 -> r; else -> c }
+                    val id = row * g.cols + col
+                    if (id in have) add(Placed(id, c * size - left, r * size - top))
+                }
+        }
+    }
+
+    fun draw(c: Canvas, page: Page, along: Double, look: Look, panel: Boolean = false, tile: (Int) -> Bitmap?) = when (page) {
+        Page.MAP -> map(c, along, panel, tile)
+        Page.OVERVIEW -> overview(c, along)
+        Page.AHEAD -> ahead(c, along)
+        Page.TRIP -> trip(c, along, look)
+        Page.SETTINGS -> settings(c, along, look)
+    }
+
+    /** The line that a tap on the bottom of the map opens on a route without a climb. */
+    private val flat = when {
+        route.heights.isNotEmpty() -> null
+        route.flat == null -> "No heights in this route"
+        route.flat == 0 -> "Flat route"
+        else -> "Flat route, ${route.flat} m"
+    }
+
+    /** The weather on Ahead is left out: what the band will show is not known here. */
+    fun map(c: Canvas, along: Double, panel: Boolean = false, tile: (Int) -> Bitmap?) {
+        box(c, 0, 0, W, H, theme.bg)
+        val up = up(along)
+        for (t in placed(along, panel)) tile(t.id)?.let {
+            c.withRotation(-up.toFloat(), t.x + TileGrid.TILE / 2f, t.y + TileGrid.TILE / 2f) { drawBitmap(it, t.x.toFloat(), t.y.toFloat(), picture) }
+        }
+        marks(c, along, panel)
+        icon(c, "m" + dir16(route.path.bearing(along - 8, along + 8) - up), MX - 24, markerY(panel) - 24)
+        if (follow) icon(c, "z$up", 276, 108)
+
+        val m = band.manoeuvre(along)
+        box(c, 12, 44, if (m.change != null) 208 else 144, 52, theme.bg, 26f)
+        icon(c, "n${m.action}", 20, 48)
+        text(c, BandRoute.metres(m.metres), 70, 55, 24, theme.text)
+        val here = band.here(along)
+        m.change?.let { sign(c, 162, 52, 48, 36, if (it == Trail.NONE) here.trail else it); if (it == Trail.NONE) icon(c, "end", 162, 52) }
+        if (here.trail != Trail.NONE) sign(c, 264, 48, 58, 43, here.trail)
+
+        box(c, 0, 430, W, 50, theme.bg)
+        // Before a turn the street is more important.
+        val soon = if (here.turn != 14 && here.turnIn < 60 && band.street(along) != null) null else band.near(along)
+        if (soon != null) near(c, soon, route.path.at(along), up) else next(c, along)
+        if (panel && flat != null) {
+            box(c, 0, 374, W, 56, theme.bg)
+            text(c, flat, W / 2, 386, 24, theme.text, middle = true)
+        }
+        head(c, along)
+    }
+
+    /** A favourite or chosen place beside the route, with an arrow to it. */
+    private fun near(c: Canvas, m: Mark, here: Pos, up: Int) {
+        val far = hypot(m.place.x - here.x, m.place.y - here.y)
+        val value = if (far < 15) "here" else "${floor(far / 10 + 0.5).toInt() * 10} m"
+        val right = if (far < 15) 312 else 274
+        icon(c, "p" + m.kind.letter, 24, 438)
+        text(c, BandText.cut(m.name!!, 24, right - 62 - 10 - BandText.width(value, 24)), 62, 437, 24, theme.text)
+        text(c, value, right, 437, 24, theme.text, right = true)
+        if (far >= 15) icon(c, "j" + dir16(Math.toDegrees(atan2(m.place.x - here.x, m.place.y - here.y)) - up), 282, 438)
+    }
+
+    /** The street, the next place or the arrival. */
+    private fun next(c: Canvas, along: Double) {
+        val street = band.street(along)
+        val place = if (street == null) band.place(along) else null
+        val value = if (street != null) "" else place?.let { BandRoute.metres(it.at - along) } ?: clock(total.toDouble())
+        val name = street?.first ?: place?.let { if (it.kind == BandRoute.Kind.TOP) "Top" else what(it) } ?: "Arrive"
+        val x = if (place == null && street?.second == null) 24 else 62
+        street?.second?.let { icon(c, "pn$it", 24, 438) }
+        place?.let { icon(c, "p" + iconOf(it).drop(1), 24, 438) }
+        text(c, BandText.cut(name, 24, 302 - x - BandText.width(value, 24)), x, 437, 24, if (place == null && street == null) theme.muted else theme.text)
+        text(c, value, 312, 437, 24, theme.text, right = true)
+    }
+
+    private fun iconOf(p: BandRoute.Next) = p.mark?.let { "e" + it.letter } ?: ICONS.getValue(p.kind)
+
+    /** The places near the route, upright whatever side is up. One that would be cut or covered is left out, as in hike.lua. */
+    private fun marks(c: Canvas, along: Double, panel: Boolean) {
+        val here = route.path.at(along)
+        val up = up(along)
+        var room = 8
+        for (m in band.marks) {
+            val e = (m.at.x - here.x) / TileGrid.MPP
+            val n = (m.at.y - here.y) / TileGrid.MPP
+            val (dx, dy) = when (up) { 90 -> -n to -e; 180 -> -e to n; 270 -> n to e; else -> e to -n }
+            val x = floor(MX + dx + 0.5).toInt()
+            val y = floor(markerY(panel) + dy + 0.5).toInt()
+            if (x < 24 || x > W - 24 || y < 120 || y > 406 || follow && x > 250 && y < 174) continue
+            icon(c, "b" + m.kind.letter, x - 25, y - 25)
+            if (--room == 0) return
+        }
+    }
+
+    fun overview(c: Canvas, along: Double) {
+        box(c, 0, 0, W, H, theme.bg)
+        c.drawBitmap(pictures.overview, 0f, 44f, picture)
+        val p = route.path.at(along)
+        val x = (p.x - route.overview.left) / route.overview.mpp
+        val y = 44 + (route.overview.top - p.y) / route.overview.mpp
+        icon(c, "o" + dir16(route.path.bearing(along - 8, along + 8)), floor(x - 18 + 0.5).toInt(), floor(y - 18 + 0.5).toInt())
+        text(c, "%s of %s km".format(kilometres(along.toInt()), kilometres(total)), Overview.W / 2, 418, 24, theme.text, middle = true)
+        head(c, along)
+    }
+
+    fun ahead(c: Canvas, along: Double) {
+        box(c, 0, 0, W, H, theme.bg)
+        val list = band.ahead(along, 4)
+        var from = along
+        for ((i, p) in list.withIndex()) {
+            box(c, 57, 351 - i * 89 - 20, 10, 89, theme.trails.getValue(band.trailAfter(from)))
+            from = p.at
+        }
+        val times = list.map { start + band.seconds(0.0, along) + band.seconds(along, it.at) }
+        val skies = BandText.changes(forecast, times)
+        for ((i, p) in list.withIndex()) {
+            val y = 351 - i * 89
+            box(c, 38, y - 44, 48, 48, theme.soft, 24f)
+            if (p.kind == BandRoute.Kind.COLOUR) box(c, 50, y - 32, 24, 24, theme.trails.getValue(p.trail!!), 12f)
+            else icon(c, if (p.kind == BandRoute.Kind.TURN) "n${p.action}" else iconOf(p), 40, y - 42)
+            text(c, BandRoute.metres(maxOf(0.0, p.at - along)), 102, y - 46, 32, theme.text)
+            text(c, clock(p.at), 310, y - 46, 28, theme.text, right = true)
+            var room = 208
+            skies[i]?.let { s ->
+                val temp = "${s.temp}°"
+                val left = 310 - BandText.width(temp, 28) - 4 - 26
+                text(c, temp, 310, y - 17, 28, theme.text, right = true)
+                s.kind?.let { icon(c, "y$it", left, y - 10) }
+                room = left - 8 - 102
+            }
+            text(c, BandText.cut(what(p), 20, room), 102, y - 8, 20, theme.muted)
+        }
+        icon(c, "m0", 38, 396)
+        val trail = band.here(along).trail
+        text(c, if (trail == Trail.NONE) "No marks" else "${trail.title} trail", 102, 404, 24, theme.trails.getValue(trail))
+        band.heights(along)?.let { text(c, "${it.now} m", 310, 404, 24, theme.muted, right = true) }
+        head(c, along)
+    }
+
+    private fun trip(c: Canvas, along: Double, look: Look) {
+        box(c, 0, 0, W, H, theme.bg)
+        val walked = band.seconds(0.0, along).toLong()
+        val left = band.seconds(along, total.toDouble()).toLong()
+        val now = start + walked
+        val arrive = now + left
+        val sunset = BandText.sunset(now, route.ground.lat0, route.ground.lon0)
+        box(c, 18, 44, 300, 184, theme.card, 22f)
+        text(c, "Arrive in " + BandText.span(left), 40, 52, 24, theme.text)
+        text(c, clock(total.toDouble()), 40, 78, 52, theme.text)
+        BandText.at(forecast, now)?.let { s ->
+            text(c, "${s.temp}°", 298, 92, 40, theme.text, right = true)
+            s.kind?.let { icon(c, "x$it", 262, 60) }
+        }
+        val finish = maxOf(arrive, sunset ?: arrive) + 1800
+        fun at(t: Long) = 40 + floor(((t - start).toDouble() / (finish - start)).coerceIn(0.0, 1.0) * 256).toInt()
+        box(c, 40, 176, 256, 8, theme.soft, 4f)
+        box(c, 40, 176, maxOf(8, at(sunset ?: finish) - 40), 8, theme.day, 4f)
+        box(c, 40, 176, maxOf(8, at(now) - 40), 8, theme.muted, 4f)
+        box(c, at(now) - 3, 171, 6, 18, theme.text, 3f)
+        icon(c, "ef2", at(arrive) - 12, 142)
+        val spare = sunset?.minus(arrive)
+        val light = if (spare == null) "no sunset today" else if (spare >= 0) BandText.span(spare) + " before sunset" else BandText.span(-spare) + " after sunset"
+        text(c, light, 40, 192, 22, if (spare != null && spare < 3600) theme.alert else theme.text)
+
+        // While GPS sleeps with the screen, the distance walked is not known: its row is left out.
+        val few = look.gps == Gps.SCREEN
+        val h = band.heights(along)
+        val size = 30
+        fun tile(col: Int, row: Int, name: String, value: String, what: String) {
+            val x = if (col == 1) 40 else 182
+            val y = 240 + (row - if (few) 2 else 1) * 66
+            icon(c, name, x, y + 9)
+            val number = value.substringBefore(' ')
+            text(c, number, x + 30, y, size, theme.text)
+            if (' ' in value) text(c, value.substringAfter(' '), x + 30 + BandText.width(number, size) + 5, y + 12, 19, theme.unit)
+            text(c, what, x + 30, y + 38, 18, theme.muted)
+        }
+        if (!few) {
+            tile(1, 1, "iw", BandRoute.metres(along), if (walked >= 60) "in " + BandText.span(walked) else "walked")
+            tile(2, 1, "iv", if (walked >= 60 && along >= 50) "${BandRoute.oneDigit(along / walked * 3.6)} km/h" else "--", "average")
+        }
+        if (h != null) {
+            tile(1, 2, "eu", "${h.up} m", "climb left")
+            tile(2, 2, "ed", "${down(along)} m", "descent left")
+            tile(1, 3, "im", "${h.now} m", "height")
+            tile(2, 3, "ib", "63 %", "battery")
+        } else {
+            tile(1, 2, "ib", "63 %", "battery")
+            val flat = route.flat
+            if (flat != null) tile(2, 2, "im", "Flat", if (flat > 0) "within $flat m" else "all the way")
+            else text(c, "No heights in this route", 40, 381, 20, theme.muted)
+        }
+        head(c, along)
+    }
+
+    private fun down(along: Double): Int {
+        val h = route.heights
+        val i = h.indexOfFirst { it.at >= along }.let { if (it < 0) h.lastIndex else maxOf(1, it) }
+        val a = h[i - 1]
+        val b = h[i]
+        val k = if (b.at > a.at) ((along - a.at) / (b.at - a.at)).coerceIn(0.0, 1.0) else 1.0
+        return floor(h.last().down - (a.down + (b.down - a.down) * k) + 0.5).toInt()
+    }
+
+    private fun settings(c: Canvas, along: Double, look: Look) {
+        box(c, 0, 0, W, H, theme.bg)
+        val both = look.map == MapChoice.BOTH
+        val tall = if (both) 115 else 150
+        val buttons = listOfNotNull(
+            Triple("sa", "Map", "Follows route").takeIf { both },
+            Triple("sg", "GPS", if (look.gps == Gps.SCREEN) "Screen on only" else "Always on"),
+            Triple(if (look.vibration) "sv" else "so", "Vibration", if (look.vibration) "On" else "Off"),
+        )
+        for ((i, b) in buttons.withIndex()) {
+            val y = 48 + i * (tall + 10)
+            val m = tall / 2
+            box(c, 18, y, 300, tall, theme.card, 26f)
+            icon(c, b.first, 38, y + m - 22)
+            text(c, b.second, 100, y + m - 36, 21, theme.muted)
+            text(c, b.third, 100, y + m - 6, 28, theme.text)
+        }
+        text(c, "Tap here for the map", W / 2, 422, 20, theme.muted, middle = true)
+        head(c, along)
+    }
+
+    /** What TalkBack reads for the band. */
+    fun describe(along: Double): String {
+        val here = band.here(along)
+        val next = band.ahead(along, 4).firstOrNull()?.let { "Next in ${BandRoute.metres(it.at - along)}: ${what(it)}." }.orEmpty()
+        return "Preview of the band, ${kilometres(along.toInt())} of ${kilometres(total)} km. ${if (here.trail == Trail.NONE) "No marks" else "${here.trail.title} trail"}. $next"
+    }
+
+    private fun head(c: Canvas, along: Double) {
+        box(c, 0, 0, W, 40, theme.bg)
+        icon(c, "ig", 40, 9)
+        text(c, clock(along), 72, 6, 24, theme.text)
+        icon(c, "if", 186, 10)
+        text(c, BandRoute.metres(total - along), 296, 6, 24, theme.text, right = true)
+    }
+
+    /** The painted sign: white, the colour, white. Black gets a thin white line at the sides and a taller stripe. */
+    private fun sign(c: Canvas, x: Int, y: Int, w: Int, h: Int, trail: Trail) {
+        box(c, x, y, w, h, BLACK, 4f)
+        box(c, x + 2, y + 2, w - 4, h - 4, WHITE, 2f)
+        val black = trail == Trail.BLACK
+        val side = if (black) 2 else 0
+        val tall = (h - 4) / 3 + if (black) 4 else 0
+        box(c, x + 2 + side, y + 2 + (h - 4 - tall) / 2, w - 4 - 2 * side, tall, paint(trail))
+    }
+
+    private fun what(p: BandRoute.Next) = when (p.kind) {
+        BandRoute.Kind.COLOUR -> if (p.trail == Trail.NONE) "No marks" else "${p.trail!!.title} trail"
+        BandRoute.Kind.TOP -> "Top ${floor(p.height + 0.5).toInt()} m"
+        BandRoute.Kind.SADDLE -> p.name ?: "Pass"
+        else -> p.name ?: p.kind.name.lowercase().replaceFirstChar { it.uppercase() }
+    }
+
+    /** The hike of the preview starts at nine. */
+    private fun clock(at: Double) = ((9 * 3600 + band.seconds(0.0, at)) / 60).let { "%02d:%02d".format(it / 60 % 24, it % 60) }
+
+    private fun dir16(a: Double) = floor(a / 22.5 + 0.5).toInt().mod(16)
+    private fun icon(c: Canvas, name: String, x: Int, y: Int) = c.drawBitmap(files.icon(base, name), x.toFloat(), y.toFloat(), picture)
+
+    private fun box(c: Canvas, x: Int, y: Int, w: Int, h: Int, colour: Int, radius: Float = 0f) {
+        fill.color = colour
+        c.drawRoundRect(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat(), radius, radius, fill)
+    }
+
+    private fun text(c: Canvas, s: String, x: Int, y: Int, size: Int, colour: Int, right: Boolean = false, middle: Boolean = false) {
+        label.textSize = size.toFloat()
+        label.color = colour
+        label.textAlign = if (right) Paint.Align.RIGHT else if (middle) Paint.Align.CENTER else Paint.Align.LEFT
+        c.drawText(s, x.toFloat(), y + size * 0.93f, label)
+    }
+
+    companion object {
+        const val W = LookPictures.BAND_W
+        const val H = LookPictures.BAND_H
+        private const val MX = 168
+        private const val MY = 236
+        private const val MY_AHEAD = 290
+        private const val BLACK = 0xFF000000.toInt()
+        private const val WHITE = 0xFFFFFFFF.toInt()
+        private val ICONS = mapOf(
+            BandRoute.Kind.TOP to "es", BandRoute.Kind.PEAK to "es", BandRoute.Kind.SADDLE to "es", BandRoute.Kind.HUT to "eh", BandRoute.Kind.VIEWPOINT to "ev",
+            BandRoute.Kind.WATERFALL to "ew", BandRoute.Kind.SPRING to "ew", BandRoute.Kind.SHELTER to "et", BandRoute.Kind.FINISH to "ef",
+        )
+
+        /** The paint on trees and rocks. */
+        fun paint(trail: Trail): Int = when (trail) {
+            Trail.RED -> 0xFFE3000F
+            Trail.BLUE -> 0xFF0064D2
+            Trail.GREEN -> 0xFF009640
+            Trail.YELLOW -> 0xFFFFD500
+            Trail.BLACK -> 0xFF000000
+            Trail.NONE -> 0xFFFFFFFF
+        }.toInt()
+    }
+}

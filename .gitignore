@@ -1,0 +1,21 @@
+build/
+.gradle/
+.kotlin/
+.idea/
+__pycache__/
+local.properties
+*.apk
+*.face
+*.jks
+*.keystore
+*.pbf
+*.hgt
+*key*.txt
+
+# Your own routes stay with you. The examples are in demo/routes.
+*.gpx
+!/demo/routes/*.gpx
+
+# Made by demo/prepare.sh and the tests
+/demo/data/
+/watchface/work/

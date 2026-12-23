@@ -1,0 +1,103 @@
+package dev.bandnav.phone
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import dev.bandnav.core.Gps
+import dev.bandnav.core.MapChoice
+
+/** What the watchface does on the band: direction of the map, screens, start and weather. For one route, and in the settings for the next ones. */
+@Composable
+fun DirectionChoices(look: Look, size: (MapChoice) -> Pair<Long, Boolean>?, change: (Look) -> Unit) = Column(Modifier.padding(horizontal = 16.dp).selectableGroup(), Arrangement.spacedBy(8.dp)) {
+    for ((choice, title, line) in listOf(
+        Triple(MapChoice.BOTH, "Follows route and north up", "You choose on the band"),
+        Triple(MapChoice.ROUTE, "Follows route", "The way ahead is mostly up"),
+        Triple(MapChoice.NORTH, "North up", "Smallest file, best for long routes"),
+    )) Direction(look.map == choice, title, line, size(choice)) { change(look.copy(map = choice)) }
+}
+
+val MapChoice.short get() = when (this) { MapChoice.BOTH -> "Route + north"; MapChoice.ROUTE -> "Follows route"; MapChoice.NORTH -> "North up" }
+
+@Composable
+fun ScreenChoices(look: Look, change: (Look) -> Unit) = Column(Modifier.padding(horizontal = 16.dp)) {
+    Group(ground = hues.sunk) {
+        switch("Overview", look.overview, "The whole route in one picture") { change(look.copy(overview = it)) }
+        switch("Ahead", look.ahead, "The next points with time and weather") { change(look.copy(ahead = it)) }
+        switch("Trip", look.trip, "Arrival, sunset, climb and battery") { change(look.copy(trip = it)) }
+        switch("Settings", look.settings, "Map, GPS and vibration on the band") { change(look.copy(settings = it)) }
+    }
+    Quiet("The map is always there. A tap on the band shows the next screen.", Modifier.padding(start = 6.dp, top = 10.dp))
+}
+
+/** "All 5", or the names of those that are there. */
+fun Look.screensText(): String = pages().let { if (it.size == Page.entries.size) "All ${it.size}" else if (it.size == 1) "Map only" else "${it.size} of ${Page.entries.size}" }
+
+fun Look.layersText(): String = listOfNotNull("Streams".takeIf { streams }, "trails".takeIf { otherTrails }, "forest".takeIf { forest }, "buildings".takeIf { buildings })
+    .joinToString().replaceFirstChar { it.uppercase() }.ifEmpty { "Paths only" }
+
+@Composable
+fun StartChoices(look: Look, service: String?, change: (Look) -> Unit) = Column(Modifier.padding(horizontal = 16.dp)) {
+    Group(ground = hues.sunk) {
+        line { GpsChoice(look, change) }
+        switch("Vibration", look.vibration, "Turns, trail changes, off the route, finish. Only while the screen of the band is on.") { change(look.copy(vibration = it)) }
+        switch("Store the forecast", look.forecast, service?.let { "$it, fetched when you send the watchface" } ?: "Fetched when you send the watchface") { change(look.copy(forecast = it)) }
+    }
+    Quiet("You can change GPS and vibration on the band later.", Modifier.padding(start = 6.dp, top = 10.dp))
+}
+
+@Composable
+fun GpsChoice(look: Look, change: (Look) -> Unit, icon: ImageVector? = null) = Column {
+    IconLine(icon, "GPS on the band")
+    Choice(listOf(Gps.ALWAYS to "Always on", Gps.SCREEN to "Screen on only"), look.gps, Modifier.padding(vertical = 9.dp), ground = if (icon == null) hues.card else hues.sunk) { change(look.copy(gps = it)) }
+    Quiet(if (look.gps == Gps.ALWAYS) "Knows your position at once, and counts the walked distance." else "Saves battery. The position needs time to come back, and walked distance is not counted.")
+}
+
+@Composable
+fun Quiet(text: String, modifier: Modifier = Modifier) = Text(text, modifier, color = hues.muted, style = Type.small)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Direction(on: Boolean, title: String, line: String, size: Pair<Long, Boolean>?, choose: () -> Unit) {
+    val h = hues
+    val shape = RoundedCornerShape(24.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(h.sunk).border(3.dp, if (on) h.accent else h.sunk, shape).selectable(on, role = Role.RadioButton, onClick = choose).padding(16.dp),
+        Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(24.dp).background(if (on) h.accent else h.sunk, CircleShape).border(2.dp, if (on) h.accent else h.muted, CircleShape), Alignment.Center) {
+            if (on) Icon(Icons.check, null, Modifier.size(18.dp), h.onAccent)
+        }
+        Column(Modifier.weight(1f)) {
+            // With large text the size goes under the title.
+            FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                Text(title, Modifier.padding(end = 8.dp), style = Type.strong)
+                size?.let { Text(sizeText(it), color = if (on) h.ink else h.muted, style = Type.small) }
+            }
+            Quiet(line, Modifier.padding(top = 2.dp))
+        }
+    }
+}
+
+/** An estimate is rounded and marked. */
+fun sizeText(size: Pair<Long, Boolean>): String = size.let { (bytes, exact) -> if (exact) megabytes(bytes) else "~" + megabytes((bytes + 5_000) / 10_000 * 10_000) }

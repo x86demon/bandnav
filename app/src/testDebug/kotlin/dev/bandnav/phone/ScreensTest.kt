@@ -1,0 +1,727 @@
+package dev.bandnav.phone
+
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.location.Location
+import android.location.LocationManager
+import android.net.Uri
+import android.os.Looper
+import android.view.View
+import android.view.WindowManager
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.WorkManager
+import dev.bandnav.core.GpxReader
+import dev.bandnav.core.MapChoice
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import dev.bandnav.core.Marks
+import dev.bandnav.core.Near
+import dev.bandnav.core.RegionShrinker
+import dev.bandnav.core.RouteBuilder
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.net.ServerSocket
+import kotlin.concurrent.thread
+
+/** Draws every screen with Android's own graphics on the PC, with the real route and the real region. Only with -Pshots. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [31], qualifiers = "w392dp-h872dp-440dpi")
+class ScreensTest {
+    @get:Rule val rule = createEmptyComposeRule()
+    private val root = File(System.getProperty("bandnav.root")!!)
+    private val out = File(root, "build/shots").apply { mkdirs() }
+    private val app get() = ApplicationProvider.getApplicationContext<BandNavApp>()
+    private lateinit var scenario: ActivityScenario<MainActivity>
+    private var mode = ""
+
+    @Before fun only() {
+        assumeTrue(System.getProperty("bandnav.shots") == "true")
+        // Keeps the folder of the test before.
+        (androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<*, *>).clear()
+        if (!WorkManager.isInitialized()) WorkManager.initialize(app, Configuration.Builder().build())
+    }
+
+    private fun prepare(region: Boolean, buildings: Int? = 539_867) {
+        fun square(id: String, name: String, parent: String?, w: Double, e: Double) =
+            """{"properties":{"id":"$id","name":"$name","parent":${parent?.let { "\"$it\"" }},"urls":{"pbf":"https://download.geofabrik.de/$id-latest.osm.pbf"}},"geometry":{"coordinates":[[[[$w,49],[$e,49],[$e,52],[$w,52],[$w,49]]]]}}"""
+        val all = listOf(
+            square("europe", "Europe", null, -20.0, 60.0), square("czech-republic", "Czech Republic", "europe", 12.0, 18.9),
+            square("kralovehradecky", "Královéhradecký kraj", "czech-republic", 15.2, 16.6), square("praha", "Praha", "czech-republic", 14.2, 14.7),
+            square("pardubicky", "Pardubický kraj", "czech-republic", 16.7, 16.9), square("liberecky", "Liberecký kraj", "czech-republic", 14.8, 15.1), square("slovakia", "Slovakia", "europe", 40.0, 43.0),
+        )
+        offline() // sending asks for the forecast: nothing of the route goes to a real service
+        File(app.filesDir, "index-v1.json").writeText("{\"features\":[${all.joinToString(",")}]}")
+        if (!region) return
+        val dir = File(app.filesDir, "regions").apply { mkdirs() }
+        for ((id, name) in listOf("kralovehradecky" to "Královéhradecký kraj", "praha" to "Praha")) {
+            val cached = File(root, "build/shots-$id")
+            if (!cached.exists()) RegionShrinker().shrink(File(root, "demo/data/$id.osm.pbf"), cached, {}, { false })
+            cached.copyTo(File(dir, "$id.region"), overwrite = true)
+            File(dir, "$id.json").writeText(json.encodeToString(Installed(id, name, "Europe, Czech Republic", cached.length(), "2026-12-21", 1L, buildings, buildings?.let { 6341 }, buildings?.let { true })))
+        }
+    }
+
+    private fun start(dark: Boolean, share: ByteArray? = null) {
+        mode = if (dark) "dark" else "light"
+        app.getSharedPreferences("preview", Context.MODE_PRIVATE).edit().putString("theme", mode).commit()
+        val intent = Intent(app, MainActivity::class.java)
+        if (share != null) {
+            val uri = Uri.parse("content://test.files/route")
+            shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { ByteArrayInputStream(share) }
+            intent.setAction(Intent.ACTION_SEND).setType("application/gpx+xml").putExtra(Intent.EXTRA_STREAM, uri)
+        }
+        scenario = ActivityScenario.launch(intent)
+    }
+
+    private fun shot(name: String) {
+        rule.waitForIdle()
+        scenario.onActivity { a ->
+            val sheet = Bitmap.createBitmap(a.window.decorView.width, a.window.decorView.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(sheet)
+            val global = Class.forName("android.view.WindowManagerGlobal").getMethod("getInstance").invoke(null)
+            @Suppress("UNCHECKED_CAST") val views = (global.javaClass.getDeclaredField("mViews").apply { isAccessible = true }.get(global) as List<View>)
+            for (v in views) {
+                val p = v.layoutParams as? WindowManager.LayoutParams
+                if (v !== a.window.decorView && p != null && p.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) canvas.drawColor(Color.argb((p.dimAmount * 255).toInt(), 0, 0, 0))
+                val at = IntArray(2).also(v::getLocationOnScreen)
+                val x = if (v.width < sheet.width && at[0] == 0) (sheet.width - v.width) / 2 else at[0]
+                val y = if (v.height < sheet.height && at[1] == 0) (sheet.height - v.height) / 2 else at[1]
+                canvas.save(); canvas.translate(x.toFloat(), y.toFloat()); v.draw(canvas); canvas.restore()
+            }
+            File(out, "$name-$mode.png").outputStream().use { sheet.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
+
+    private fun wait(what: String, ready: () -> Boolean) = rule.waitUntil(what, 90_000) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100)); ready() }
+    private fun shows(text: String, part: Boolean = false) = rule.onAllNodesWithText(text, substring = part).fetchSemanticsNodes().isNotEmpty()
+    private val gpx get() = route("snezka")
+    private fun route(name: String) = File(root, "demo/routes/$name.gpx").readBytes()
+
+    private fun editor(dark: Boolean) {
+        prepare(region = true)
+        start(dark, share = gpx)
+        built("the file is built")
+        wait("thumbnails") { var n = 0; scenario.onActivity { n = androidx.lifecycle.ViewModelProvider(it)[MainModel::class.java].editor!!.thumbs.size }; n == 10 }
+    }
+
+    private fun editor(): Editor {
+        var found: Editor? = null
+        scenario.onActivity { found = androidx.lifecycle.ViewModelProvider(it)[MainModel::class.java].editor }
+        return found!!
+    }
+
+    /** The sizes on the screen are estimates at first: this waits for the file itself. */
+    private fun built(what: String) = wait(what) { editor().let { it.face != null && it.painter != null } }
+
+    private fun tab(name: String) = rule.onNode(hasText(name) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+
+    /** Opens the choices behind one of the four tiles. */
+    private fun tile(name: String, work: () -> Unit) {
+        rule.onNode(hasText(name) and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait(name) { shows("Done") }
+        work()
+        rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
+        wait("the sheet is closed") { !shows("Done") }
+    }
+    private fun flip(name: String) = rule.onNode(hasText(name) and isToggleable()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+
+    /** Map direction, screens, start and weather; then the choices are put back. */
+    private fun newChoices() {
+        tile("Map direction") {
+            shot("choices-map")
+            rule.onNodeWithText("Smallest file, best for long routes").performScrollTo().performClick()
+            built("north up")
+            shot("choices-north")
+        }
+        shot("new-map-north")
+        tile("Screens") { shot("choices-screens"); for (name in listOf("Overview", "Trip")) flip(name) }
+        tile("On start") {
+            shot("choices-start")
+            rule.onNodeWithText("Screen on only").performScrollTo().performClick()
+            flip("Store the forecast")
+        }
+        assertTrue("the page says so", shows("Without a forecast"))
+        tab("Settings").performScrollTo().performClick(); rule.waitForIdle(); shot("settings-page-north")
+        assertEquals(listOf("Map", "Ahead", "Settings"), editor().look.pages().map { it.title })
+        assertEquals("the choices are those of the next route", editor().look.withBandOf(app.settings.look), editor().look)
+        tile("Screens") { for (name in listOf("Overview", "Trip")) flip(name) }
+        tile("On start") { rule.onNodeWithText("Always on").performScrollTo().performClick(); flip("Store the forecast") }
+        tile("Map direction") { rule.onNodeWithText("Follows route and north up").performScrollTo().performClick() }
+        built("both maps again")
+        println("sizes: " + MapChoice.entries.joinToString { "$it ${editor().size(it)}" })
+        tab("Map").performScrollTo().performClick()
+    }
+
+    private fun walkThrough(dark: Boolean) {
+        editor(dark)
+        shot("new-map")
+        for (name in listOf("Overview", "Ahead", "Trip", "Settings")) { tab(name).performClick(); rule.waitForIdle(); shot("new-${name.lowercase()}") }
+        tab("Map").performClick()
+        newChoices()
+        tile("Look") {
+            shot("choices-look")
+            for ((i, name) in listOf("Light", "Classic", "Night blue").withIndex()) {
+                rule.onNode(hasScrollToKeyAction() and !hasContentDescription("Preview", substring = true)).performScrollToKey(listOf("light", "osm", "googlenight")[i])
+                rule.onNode(hasText(name) and isSelectable()).performClick()
+                built("the file in $name")
+                shot("scheme-${i + 1}")
+            }
+            flip("Forest")
+            built("the forest")
+        }
+        tab("Ahead").performClick(); shot("scheme-ahead"); tab("Map").performClick()
+        shot("new-forest")
+        tile("Look") { flip("Buildings") }
+        built("the buildings")
+        shot("new-buildings")
+        rule.onNodeWithText("walking").performScrollTo(); shot("new-end")
+        rule.onNodeWithContentDescription("Rename").performClick(); shot("new-name")
+        rule.onNode(hasSetTextAction()).performTextInput("Round ")
+        rule.onAllNodesWithText("Save").onLast().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the sheet is closed") { !shows("Room for", part = true) }
+        assertTrue("the new name", editor().name.contains("Round"))
+        rule.onNodeWithText("Send to Gadgetbridge").performClick()
+        wait("the route is kept") { shows("Gadgetbridge is missing") }
+        assertTrue("sent without network", app.routes.all.value.single().let { it.takesForecast && !it.hasForecast })
+        shot("no-gadgetbridge")
+        rule.onNodeWithText("Close").performClick()
+        shot("routes")
+        rule.onNodeWithContentDescription("Menu for", substring = true).performClick(); shot("routes-menu")
+        rule.onNodeWithText("Delete").performClick(); shot("delete")
+        rule.onNodeWithText("Keep").performClick()
+        rule.onNodeWithContentDescription("Maps").performClick(); shot("regions")
+        rule.onNodeWithContentDescription("Find a region").performClick()
+        wait("the list") { shows("Královéhradecký kraj") }
+        shot("browse")
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        settings()
+        rule.onNodeWithText("About BandNav").performScrollTo().performClick(); shot("about")
+        rule.onNodeWithText("Weather").performScrollTo(); shot("about-end")
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        assertTrue("back in the settings", shows("Weather source"))
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        weather()
+        offline()
+        keys("key-$mode")
+        // The file as the app makes it, with Android's own drawing.
+        val saved = app.routes.all.value.single()
+        app.routes.face(saved).copyTo(File(out, "hike-$mode.face"), overwrite = true)
+        println("face: ${saved.bytes} bytes, number ${saved.number}")
+        scenario.close()
+    }
+
+    /** The page between "Send to band" and the watchface, and the list with more than one route. */
+    private fun sending(dark: Boolean) {
+        editor(dark)
+        val first = editor()
+        val held = java.util.concurrent.CountDownLatch(1)
+        ServerSocket(0).use { socket ->
+            thread(isDaemon = true) { while (!socket.isClosed) runCatching { socket.accept().use { held.await() } } }
+            app.weather = { WeatherClient("http://localhost:${socket.localPort}") { url -> url.host == "localhost" } }
+            rule.onNodeWithText("Send to Gadgetbridge").performClick()
+            wait("the steps") { shows("Getting the forecast") && first.making == Making.FORECAST }
+            shot("sending")
+            held.countDown()
+            wait("the route is kept") { shows("Gadgetbridge is missing") }
+        }
+        rule.onNodeWithText("Close").performClick()
+        val gpxFile = File(app.cacheDir, "copy.gpx").apply { writeBytes(gpx) }
+        val png = File(out, "sending-$mode.png").readBytes()
+        for ((i, name) in listOf("Lake and tower", "A long name of a walk that needs two lines here").withIndex())
+            app.routes.save(first.band!!.route, gpxFile, first.number + 1 + i, name, first.look, first.face!!, png, 4.0)
+        wait("the older routes") { shows("Earlier") }
+        shot("routes-earlier")
+        rule.onNodeWithContentDescription("Menu for Lake and tower").performScrollTo().performClick(); shot("routes-earlier-menu")
+        rule.onNodeWithText("Rename").performClick()
+        wait("the name") { shows("Save") }
+        rule.onNode(hasSetTextAction()).performTextInput("New ")
+        rule.onAllNodesWithText("Save").onLast().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the new name") { shows("New Lake and tower", part = true) || shows("Lake and towerNew", part = true) }
+        assertEquals(3, app.routes.all.value.size)
+        scenario.close()
+    }
+    @Test fun sendingDark() = sending(true)
+    @Test fun sendingLight() = sending(false)
+
+    private fun row(name: String, picture: String) {
+        rule.onNode(hasText(name) and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait(name) { shows("Done") }
+        shot(picture)
+        rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
+        wait("the sheet is closed") { !shows("Done") }
+    }
+
+    private fun settings() {
+        rule.onNodeWithContentDescription("Settings").performClick(); shot("settings")
+        row("Look", "settings-look"); row("Map direction", "settings-map"); row("Screens on the band", "settings-screens")
+        rule.onNodeWithText("Walking speed").performScrollTo(); rule.onNodeWithContentDescription("Slower").performScrollTo().performClick()
+        shot("settings-middle")
+        rule.onNodeWithText("About BandNav").performScrollTo(); shot("settings-end")
+        org.junit.Assert.assertEquals(3.5, app.settings.kmh, 0.0)
+        org.junit.Assert.assertEquals("a scheme tried on one route is not the preferred one", "dark", app.settings.look.scheme)
+    }
+
+    /** Weather from a server on this computer: an answer like that of Open-Meteo. */
+    private fun serve(): ServerSocket {
+        val hour = System.currentTimeMillis() / 3_600_000 * 3600
+        val hours = List(30) { hour + it * 3600 }
+        val meteo = """{"utc_offset_seconds":0,"current":{"time":$hour,"temperature_2m":-1.4,"apparent_temperature":-6.6,"relative_humidity_2m":81,"weather_code":73,"wind_speed_10m":18.4},
+            "hourly":{"time":$hours,"temperature_2m":${hours.indices.map { -1.0 - it % 12 / 2.0 }},"weather_code":${hours.indices.map { listOf(73, 71, 3, 2, 0)[it / 2 % 5] }},"precipitation_probability":${hours.indices.map { maxOf(0, 80 - it * 9) }}},
+            "daily":{"time":[${hour / 86400 * 86400}],"temperature_2m_min":[-7],"temperature_2m_max":[-0.6]}}"""
+        val socket = ServerSocket(0)
+        thread(isDaemon = true) {
+            while (!socket.isClosed) runCatching {
+                socket.accept().use { s ->
+                    val line = s.getInputStream().bufferedReader().let { r -> generateSequence { r.readLine() }.takeWhile { it.isNotEmpty() }.toList() }[0]
+                    val body = when {
+                        "/v1/search?" in line -> """{"results":[{"name":"Praha","latitude":50.09,"longitude":14.42,"country":"Czechia","admin1":"Praha"}]}"""
+                        "/v1/forecast?latitude" in line -> meteo
+                        else -> ""
+                    }
+                    s.getOutputStream().run { write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n$body".toByteArray()); flush() }
+                }
+            }
+        }
+        app.weather = { WeatherClient("http://localhost:${socket.localPort}") { url -> url.host == "localhost" } }
+        return socket
+    }
+
+    private fun weather(name: String = "weather") {
+        serve().use {
+            app.places = { PlaceSearch("http://localhost:${it.localPort}") { url -> url.host == "localhost" } }
+            rule.onNodeWithContentDescription("Weather").performClick(); shot("$name-sheet")
+            rule.onNodeWithText("Update weather").performScrollTo().performClick()
+            shot("$name-choose")
+            // Refused location leads to the places.
+            rule.onNodeWithText("Use my location").performSemanticsAction(SemanticsActions.OnClick)
+            rule.waitForIdle()
+            scenario.onActivity { a ->
+                val asked = shadowOf(a).lastRequestedPermission
+                org.junit.Assert.assertEquals(Manifest.permission.ACCESS_COARSE_LOCATION, asked.requestedPermissions.single())
+                a.onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, intArrayOf(android.content.pm.PackageManager.PERMISSION_DENIED))
+            }
+            wait("the places instead") { shows("may not use your location", part = true) }
+            shot("$name-refused")
+            rule.onNodeWithText("Or a place by its name").assertExists()
+            rule.onNode(hasSetTextAction()).performTextInput("Praha")
+            rule.onNodeWithText("Search").performScrollTo().performClick()
+            wait("the places") { shows("Czechia", part = true) }
+            shot("$name-places")
+            rule.onNodeWithText("Czechia", substring = true).performScrollTo().performClick()
+            wait("the weather") { shows("not on this phone", part = true) }
+            shot("$name-no-gadgetbridge")
+            shadowOf(app.packageManager).installPackage(PackageInfo().apply { packageName = "nodomain.freeyourgadget.gadgetbridge" })
+            rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
+            wait("the sheet is closed") { !shows("Done") }
+            menu()
+            shot("$name-menu")
+            rule.onNodeWithText("Weather for this route").performClick()
+            wait("the message") { shows("Sent to Gadgetbridge", part = true) }
+            shot(name)
+            val message = shadowOf(app).broadcastIntents.last { it.action == Sender.WEATHER }
+            org.junit.Assert.assertEquals("nodomain.freeyourgadget.gadgetbridge", message.`package`)
+            org.junit.Assert.assertTrue("currentTemp" in message.getStringExtra("WeatherJson")!!)
+        }
+        offline()
+        rule.onNodeWithText("Update weather").performScrollTo().performClick()
+        wait("the problem") { shows("No weather now", part = true) }
+        shot("$name-failed")
+        rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
+        wait("the sheet is closed") { !shows("Done") }
+        shot("$name-pill")
+        // An installer like that of Gadgetbridge, so that the card of the route can say what comes next.
+        val installer = ComponentName("nodomain.freeyourgadget.gadgetbridge", "nodomain.freeyourgadget.gadgetbridge.activities.FileInstallerActivity")
+        shadowOf(app.packageManager).run {
+            addOrUpdateActivity(ActivityInfo().apply { packageName = installer.packageName; this.name = installer.className; exported = true })
+            addIntentFilterForActivity(installer, IntentFilter(Intent.ACTION_SEND).apply { addCategory(Intent.CATEGORY_DEFAULT); addDataType("*/*") })
+        }
+        menu()
+        rule.onAllNodesWithText("Send to Gadgetbridge").onLast().performClick()
+        wait("the hint on the card") { shows("Handed to Gadgetbridge", part = true) }
+        rule.onNodeWithText("Handed to Gadgetbridge", substring = true).performScrollTo()
+        shot("$name-next")
+    }
+
+    /** Every service is a closed port of this computer, and no other address is allowed. */
+    private fun offline() {
+        app.weather = { WeatherClient("http://localhost:1", "http://localhost:1", "http://localhost:1") { url -> url.host == "localhost" } }
+    }
+
+    /** By its action: with large text the card can lie under the button at the bottom until the list is scrolled. */
+    private fun menu() = rule.onNodeWithContentDescription("Menu for", substring = true).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+
+    private fun keys(name: String) {
+        rule.onNodeWithContentDescription("Settings").performClick()
+        rule.onNode(hasText("Weather source") and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the services") { shows("Done") }
+        rule.onNodeWithText("OpenWeather").performScrollTo().performClick()
+        rule.onNode(hasSetTextAction()).performScrollTo().performTextInput("made-up-key")
+        rule.onNodeWithText("Test").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the result") { shows("No network", part = true) }
+        shot("$name-openweather")
+        rule.onNodeWithText("Show").performScrollTo().performClick()
+        rule.onNodeWithText("WeatherAPI.com").performScrollTo().performClick()
+        rule.onNodeWithText("Test").performScrollTo(); shot("$name-weatherapi")
+        app.settings.weather = WeatherChoice.OPEN_METEO
+        rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
+        wait("the sheet is closed") { !shows("Done") }
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+    }
+
+    /** A region of the first version, a flat route, and the question about the place. */
+    private fun older(dark: Boolean) {
+        prepare(region = true, buildings = null)
+        val flat = List(200) { "<trkpt lat=\"${50.21 + it * 0.0001}\" lon=\"15.83\"><ele>${117 + it % 5}</ele></trkpt>" }.joinToString("", "<gpx><trk><name>Flat walk</name><trkseg>", "</trkseg></trk></gpx>")
+        start(dark, share = flat.toByteArray())
+        built("the file is built")
+        shot("flat")
+        rule.onNodeWithContentDescription("Preview of the band", substring = true).performTouchInput { click(Offset(centerX, height * 0.92f)) }
+        shot("flat-panel")
+        rule.onNode(hasText("Look") and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the look") { shows("Done") }
+        flip("Buildings")
+        rule.onNodeWithText("Update the map").performScrollTo(); shot("buildings-missing")
+        scenario.close()
+        start(dark)
+        rule.onNodeWithContentDescription("Maps").performClick()
+        rule.onNodeWithContentDescription("Use my location").performClick(); shot("location")
+        rule.onNodeWithText("Not now").performClick()
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+        val manager = shadowOf(app.getSystemService(LocationManager::class.java))
+        manager.setLocationEnabled(false)
+        rule.onNodeWithContentDescription("Use my location").performClick()
+        wait("the reason") { shows("switched off", part = true) }
+        shot("location-off")
+        manager.setLocationEnabled(true)
+        manager.setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
+        rule.waitForIdle()
+        @Suppress("DEPRECATION") manager.setLastKnownLocation(LocationManager.NETWORK_PROVIDER, Location(LocationManager.NETWORK_PROVIDER).apply { latitude = 50.21; longitude = 15.83; time = System.currentTimeMillis() })
+        rule.onNodeWithContentDescription("Use my location").performClick()
+        wait("the region") { shows("You are in Královéhradecký kraj", part = true) }
+        shot("location-found")
+        scenario.close()
+    }
+
+    /** The switch, the key, and a pretend band that takes the watchface. */
+    @Test fun direct() {
+        prepare(region = true)
+        val key = ByteArray(16) { it.toByte() }.joinToString("") { "%02x".format(it) }
+        app.box = object : SecretBox { // turned round, so that a plain key would be found below
+            override fun lock(content: ByteArray) = content.reversedArray()
+            override fun open(locked: ByteArray) = locked.reversedArray()
+        }
+        var script = "normal"
+        var found = listOf(Band("Xiaomi Smart Band 9 Pro A1B2", "a"))
+        val said = ArrayList<String>()
+        app.bands = object : Bands(app) {
+            override fun paired() = found
+            override fun socket(band: Band): Pair<BandSocket, () -> Unit> {
+                if (script == "none") return object : BandSocket { override val input get() = TODO(); override val output get() = TODO(); override fun close() {} } to { throw java.io.IOException("refused") }
+                val process = ProcessBuilder("python3", "-I", File(root, "app/src/test/python/fake_band.py").path, script, *app.routes.all.value.map { "${it.number}" }.toTypedArray()).redirectErrorStream(true).start()
+                val lines = process.inputStream.bufferedReader()
+                val s = java.net.Socket("127.0.0.1", lines.readLine().toInt())
+                return object : BandSocket {
+                    override val input get() = s.getInputStream()
+                    override val output get() = s.getOutputStream()
+                    override fun close() { s.close(); said += lines.readText().trim() }
+                } to {}
+            }
+        }
+        start(dark = true, share = gpx)
+        rule.waitForIdle()
+        built("the file is built")
+        assertEquals("off until it is switched on", false, app.settings.direct)
+        rule.onNodeWithText("Send to Gadgetbridge").assertExists(); shot("direct-off")
+        app.settings.direct = true
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        scenario.close(); start(dark = true, share = gpx); built("again, for the band")
+        rule.onNodeWithText("Send to band").performClick()
+        wait("the settings, because the key is missing") { shows("Band key") }
+        rule.onNodeWithText("Band key").performScrollTo(); shot("direct-settings")
+        rule.onNode(hasText("Band key") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+        wait("the sheet") { shows("The same key as in Gadgetbridge", part = true) }
+        rule.onNode(hasSetTextAction()).performTextInput("not a key")
+        rule.onNodeWithText("Save").performSemanticsAction(SemanticsActions.OnClick)
+        wait("a hint") { shows("This is not a band key", part = true) }
+        shot("direct-key")
+        rule.onNode(hasSetTextAction()).performTextReplacement("0x$key")
+        rule.onNodeWithText("Save").performSemanticsAction(SemanticsActions.OnClick)
+        wait("the key is kept") { shows("Saved on this phone, encrypted") }
+        for (f in File(app.dataDir, "shared_prefs").listFiles().orEmpty()) assertTrue(f.name, key !in f.readText())
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        wait("the route") { shows("Send to band") }
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT)
+        fun send(until: String) { rule.onNodeWithText("Send to band").performScrollTo().performSemanticsAction(SemanticsActions.OnClick); wait(until) { shows(until) } }
+        shot("band-off")
+        send("The watchface is on the band."); shot("direct-done")
+        assertTrue("the link stays until the answer", said.isEmpty())
+        rule.onNodeWithText("Disconnect").performClick()
+        wait("the link ends") { said.isNotEmpty() }
+        assertTrue("$said", said.single().startsWith("login; start 0; face ") && said.single().endsWith("set 1"))
+        script = "full"; send("Not sent"); shot("direct-full")
+        script = "none"; rule.onNodeWithText("Try again").performClick(); wait("no link") { shows("No link to the band", part = true) }; shot("direct-none")
+        rule.onNodeWithText("Close").performClick()
+        // The sheet of the band: last values, a link that does not come, then a hike.
+        fun pill() = rule.onNodeWithContentDescription("Band").performSemanticsAction(SemanticsActions.OnClick)
+        fun press(text: String) = rule.onNodeWithText(text).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        pill(); wait("the sheet") { shows("Connect") }; shot("band-sheet-off")
+        val g = shadowOf(app.getSystemService(android.location.LocationManager::class.java)).apply { setProviderEnabled("gps", true) }
+        press("Connect")
+        wait("the question for the location") { shadowOf(app).run { true } }
+        scenario.onActivity { a ->
+            val asked = shadowOf(a).lastRequestedPermission
+            assertTrue(Manifest.permission.ACCESS_FINE_LOCATION in asked.requestedPermissions)
+            shadowOf(app).grantPermissions(*asked.requestedPermissions)
+            a.onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, IntArray(asked.requestedPermissions.size))
+        }
+        wait("no link in the sheet") { shows("No link to the band", part = true) }; shot("band-sheet-none")
+        script = "walk"; press("Connect")
+        wait("connected") { shows("Connected. Vibrates at turns.") }; shot("band-sheet-on")
+        assertEquals(HikeService::class.java.name, shadowOf(app).nextStartedService.component!!.className)
+        rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
+        wait("closed") { !shows("Watchfaces") }
+        val route = app.routes.all.value.first()
+        val first = GpxReader.read(app.routes.gpx(route.number).inputStream()).points
+        for (p in first.take(6)) {
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(25))
+            g.simulateLocation(android.location.Location("gps").apply { latitude = p.lat; longitude = p.lon; accuracy = 5f; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
+        }
+        wait("the next turn on the card") { app.hub.state.value.next?.let { shows(it) } == true }
+        rule.onNodeWithText(app.hub.state.value.next!!).performScrollTo(); shot("band-on")
+        scenario.close(); start(dark = false)
+        wait("the light one") { shows("81 %") }; shot("band-on")
+        pill(); wait("the sheet") { shows("Disconnect") }; shot("band-sheet-on")
+        press("Disconnect"); wait("not connected") { shows("Not connected") }; shot("band-sheet-off")
+        rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
+        found = found + Band("Xiaomi Smart Band 9 Pro C3D4", "b"); script = "normal"
+        send("Which band?"); shot("direct-choose")
+        rule.onNodeWithText("Xiaomi Smart Band 9 Pro C3D4").performClick(); wait("sent") { shows("The watchface is on the band.") }
+        rule.onNodeWithText("Disconnect").performClick()
+        // A collection: two more routes are kept without sending, then two go in one go.
+        found = found.take(1)
+        scenario.close()
+        for (name in listOf("praha", "labe")) {
+            start(dark = name == "labe", share = route(name)); built(name)
+            rule.onNodeWithText("Save").performSemanticsAction(SemanticsActions.OnClick)
+            wait("kept") { shows("Routes") && !shows("Save") }
+            assertEquals("without the weather, which comes when it is sent", false, app.routes.all.value.first().hasForecast)
+            scenario.close()
+        }
+        for (dark in listOf(false, true)) {
+            start(dark); wait("the routes") { shows("Earlier") }; shot("collection-routes")
+            rule.onAllNodesWithContentDescription("Menu for", substring = true).onFirst().performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+            rule.onNodeWithText("Send several").performClick()
+            wait("one is ticked") { shows("1 chosen") }
+            rule.onNodeWithText("Prague walk").performScrollTo().performClick()
+            wait("two") { shows("Send 2 to band") }; shot("collection-several")
+            if (!dark) scenario.close()
+        }
+        script = "normal"
+        rule.onNodeWithText("Send 2 to band").performClick()
+        wait("both") { shows("2 watchfaces are on the band. Choose one there.") }; shot("collection-sent")
+        val before = said.size
+        rule.onNodeWithText("Disconnect").performClick(); wait("the end") { said.size > before }
+        assertEquals("two were sent now: $said", 2, said.last().split("face ").size - 1)
+        assertEquals(2, app.hub.state.value.facts!!.on!!.size)
+        assertTrue(shows("On the band") && shows("Only on the phone"))
+        shot("collection-status")
+        scenario.close()
+    }
+
+    /** Streets in the row at the bottom, and symbols of the city. */
+    @Test fun city() = kotlinx.coroutines.runBlocking {
+        prepare(region = true)
+        val g = File(root, "demo/routes/praha.gpx").inputStream().use(GpxReader::read)
+        val near = app.regions.near(g.points, listOf("praha"))
+        val route = RouteBuilder.build(g, near)
+        val band = BandRoute(route)
+        for (scheme in listOf("dark", "light")) {
+            val pictures = LookPictures(route, near, dev.bandnav.core.Schemes.byId(scheme), Look(scheme, buildings = true))
+            band.marks = Marks.find(route, near.pois, dev.bandnav.core.Wish(favourites = listOf("Albert", "Billa")))
+            for (at in band.marks.filter { it.name != null }.flatMap { m -> listOf(m.passes[0] - 90.0, m.passes[0] - 5.0) }.take(6) + listOf(700.0, 1050.0, 2400.0)) {
+                val picture = Bitmap.createBitmap(336, 480, Bitmap.Config.ARGB_8888)
+                BandPainter(app.faceFiles, pictures, band).map(Canvas(picture), at, false, pictures::tile)
+                File(out, "city-$scheme-${at.toInt()}.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+        }
+        assertTrue("streets have names", (0..route.metres step 100).count { band.street(it.toDouble()) != null } > 30)
+        // The same answers as on the band.
+        val lua = "package.path = './?.lua;' .. package.path; local s = assert(load(io.read('a')))(); local A = require('ahead'); local t = { ${route.turns.joinToString { "{ at = ${it.at}, action = ${it.action} }" }} }; for a = 0, ${route.metres}, 7 do local n, i = A.street(s, t, a); print(tostring(n) .. ' ' .. tostring(i)) end"
+        val process = ProcessBuilder("lua", "-e", lua).directory(File(root, "watchface/src")).redirectErrorStream(true).start()
+        process.outputStream.use { it.write(route.streetsLua()!!.toByteArray()) }
+        val theirs = process.inputStream.bufferedReader().readLines()
+        assertEquals(theirs, (0..route.metres step 7).map { m -> band.street(m.toDouble()).let { "${it?.first ?: "nil"} ${it?.second ?: "nil"}" } })
+    }
+
+    @Test fun olderLight() = older(dark = false)
+    @Test fun olderDark() = older(dark = true)
+
+    @Test fun light() = walkThrough(dark = false)
+    @Test fun dark() = walkThrough(dark = true)
+
+    private fun small(dark: Boolean) {
+        prepare(region = false)
+        start(dark); shot("empty")
+        rule.onNodeWithContentDescription("Maps").performClick(); shot("regions-empty")
+        scenario.close()
+        start(dark, share = "<!DOCTYPE gpx [<!ENTITY a \"b\">]><gpx/>".toByteArray())
+        wait("the refusal") { shows("DOCTYPE", part = true) }
+        shot("wrong-file")
+        scenario.close()
+        start(dark, share = gpx)
+        // There is no network here, so this shows the sheet with a failed request for the size.
+        wait("the question") { shows("Download this map?") }
+        wait("the answer") { shows("Try again") }
+        shot("map-sheet")
+        scenario.close()
+    }
+
+    /** The real server: index, a small region, a pause in the middle, checksum and preparation. Only with -Pnet. */
+    @Test fun download() = kotlinx.coroutines.runBlocking {
+        assumeTrue(System.getProperty("bandnav.net") == "true")
+        val regions = app.regions
+        val region = regions.index()["liberecky"]!!
+        val remote = regions.find(region)
+        println("net: ${regions.index().regions.size} regions, ${region.name}, ${remote.url}, ${megabytes(remote.bytes)}")
+        regions.start(region, remote, regions.index().place(region), mobileData = false)
+        val work = launch(kotlinx.coroutines.Dispatchers.IO) { regions.run(region.id, 0) }
+        while (regions.jobs.value.getValue(region.id).done < 3_000_000) kotlinx.coroutines.delay(5)
+        regions.pause(region.id)
+        work.cancelAndJoin()
+        val paused = regions.jobs.value.getValue(region.id)
+        println("net: " + stageText(paused))
+        org.junit.Assert.assertEquals(Stage.PAUSED, paused.stage)
+        val part = File(app.filesDir, "downloads/liberecky.osm.pbf").length()
+        org.junit.Assert.assertTrue(part in 3_000_000 until remote.bytes)
+        regions.resume(region.id)
+        regions.run(region.id, 0)
+        println("net: ${regions.jobs.value} ${regions.installed.value} ${File(app.filesDir, "downloads").list()!!.toList()}")
+        org.junit.Assert.assertEquals(listOf("liberecky"), regions.installed.value.map { it.id })
+    }
+
+    /** Marks, favourites, places to eat, and leaving without sending. */
+    private fun places(dark: Boolean) {
+        prepare(region = true)
+        start(dark, share = route("praha"))
+        built("the file is built")
+        wait("places to eat") { editor().foods.size > 50 }
+        tile("Marks") {
+            shot("marks")
+            flip("Monuments"); flip("Supermarkets")
+            rule.onNodeWithText("Add").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+            wait("the sheet") { shows("Name of a shop or place") }; shot("marks-add")
+            rule.onNode(hasSetTextAction()).performTextInput("Albert")
+            rule.onAllNodesWithText("Add").onLast().performSemanticsAction(SemanticsActions.OnClick)
+            wait("the favourite") { !shows("Name of a shop or place") && editor().look.favourites == listOf("Albert") }
+            shot("marks-chosen")
+        }
+        assertEquals("favourites are for every route, kinds for this one", listOf("Albert") to dev.bandnav.core.Sight.usual, app.settings.look.favourites to app.settings.look.sights)
+        wait("the marks") { editor().band!!.marks.any { it.name != null } }
+        rule.onNode(hasText("Places to eat") and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the list") { shows("Open now") }
+        val some = editor().foods.filter { (it.kind == "fast_food" || it.kind == "bakery") && it.at > 300 && it.poi.hours != null }.distinctBy { it.poi.name }.take(3)
+        for (e in some.take(2)) {
+            rule.onNode(hasScrollToKeyAction()).performScrollToKey(e.poi.id)
+            rule.onNodeWithContentDescription("Show ${e.poi.name} on the band").performSemanticsAction(SemanticsActions.OnClick)
+        }
+        wait("two") { shows("Show 2 on the band") }; shot("eat")
+        rule.onNode(hasScrollToKeyAction()).performScrollToKey(some[2].poi.id)
+        rule.onNodeWithText(some[2].poi.name!!).performSemanticsAction(SemanticsActions.OnClick)
+        wait("the place") { shows("Look it up in Google Maps") }; shot("eat-place")
+        rule.onNodeWithText("Look it up in Google Maps").performScrollTo().performClick()
+        assertTrue(shadowOf(app).nextStartedActivity.dataString!!.startsWith("https://www.google.com/maps/search/"))
+        rule.onNodeWithText("Show on the band").performScrollTo().performClick()
+        wait("three") { shows("Show 3 on the band") }
+        rule.onNodeWithText("Show 3 on the band").performClick()
+        wait("the route again") { shows("3 chosen") }
+        val picked = editor().look.picked
+        wait("they are marked") { editor().band!!.marks.count { it.kind == dev.bandnav.core.Mark.Kind.FOOD } == 3 }
+        editor().along = editor().band!!.marks.filter { it.name != null }.flatMap { it.passes }.filter { it > 150 }.min() - 70.0
+        rule.waitForIdle(); wait("the tiles") { editor().painter!!.let { p -> p.placed(editor().along).all { it.id in editor().tiles } } }
+        shot("eat-map"); tab("Ahead").performScrollTo().performClick(); shot("eat-ahead")
+        // Leaving asks once; saving keeps the choices.
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        wait("the question") { shows("Save this route?") }; shot("unsaved")
+        rule.onAllNodesWithText("Save").onLast().performSemanticsAction(SemanticsActions.OnClick)
+        wait("kept") { app.routes.all.value.size == 1 && !shows("Save this route?") }
+        assertEquals(picked, app.routes.all.value.single().look.picked)
+        assertTrue("lua/marks.lua" in String(app.routes.face(app.routes.all.value.single()).readBytes(), Charsets.ISO_8859_1))
+        scenario.onActivity { androidx.lifecycle.ViewModelProvider(it)[MainModel::class.java].open(app.routes.all.value.single().number) }
+        built("opened again")
+        assertEquals("nothing to save", false, editor().unsaved)
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        wait("no question") { shows("Newest") }
+        scenario.close()
+    }
+    @Test fun placesDark() = places(true)
+    @Test fun placesLight() = places(false)
+
+    @Test fun smallLight() = small(dark = false)
+    @Test fun smallDark() = small(dark = true)
+
+    @Test fun largeText() {
+        prepare(region = true)
+        // Of the whole phone, because sheets are windows of their own.
+        RuntimeEnvironment.setFontScale(2f)
+        start(dark = false, share = gpx)
+        built("the file is built")
+        wait("thumbnails") { editor().thumbs.size == 10 }
+        shot("large-new")
+        rule.onNodeWithText("walking").performScrollTo(); shot("large-details")
+        tile("Look") { shot("large-look") }
+        tile("Marks") { shot("large-marks") }
+        rule.onNode(hasText("Places to eat") and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the page") { shows("Open now") }; shot("large-eat"); rule.onNodeWithContentDescription("Back").performClick()
+        tile("Map direction") { shot("large-direction") }
+        tile("Screens") { shot("large-screens") }
+        tile("On start") { shot("large-start"); rule.onNodeWithText("Store the forecast").performScrollTo(); shot("large-weather-switch") }
+        scenario.close()
+        start(dark = false); shot("large-empty")
+        rule.onNodeWithContentDescription("Settings").performClick(); shot("large-settings")
+        rule.onNodeWithText("Walking speed").performScrollTo(); shot("large-settings-middle")
+        rule.onNodeWithText("About BandNav").performScrollTo(); shot("large-settings-end")
+        scenario.close()
+        val gpx = File(app.filesDir, "a.gpx").apply { writeBytes(this@ScreensTest.gpx) }
+        val route = RouteBuilder.build(gpx.inputStream().use(GpxReader::read), Near(emptyList(), emptyList(), emptyList()))
+        app.routes.save(route, gpx, app.routes.number(gpx.inputStream().use(GpxReader::read)), "Sněžka loop", Look(), dev.bandnav.core.FacePacker.pack("167220001", "Sněžka loop", mapOf("lua/main.lua" to ByteArray(1)), ByteArray(230 * 328 * 4)), ByteArray(1), 4.0)
+        start(dark = false); shot("large-routes")
+        weather("large-weather")
+        keys("large-key")
+        scenario.close()
+    }
+}
