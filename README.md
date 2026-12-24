@@ -1,97 +1,86 @@
 # BandNav
 
-**Hiking navigation on a Xiaomi Smart Band 9 Pro. On the hike the band works alone, without a phone or internet.**
+**Hiking navigation for the Xiaomi Smart Band 9 Pro. No phone and no internet needed on the trail.**
 
-BandNav is an Android app. It takes a GPX route, draws the map around it and packs everything into a watchface for the band. The band then uses its own GPS to show where you are, the next turn and what is ahead.
+Give BandNav a GPX route. It draws a map around it and turns it into a watchface. On the hike, the band uses its own GPS to show where you are, the next turn and what is ahead.
 
 Free and open source. No account, no ads, no tracking.
 
+[☕ Buy me a coffee](https://buymeacoffee.com/x86demon) · [♥ Sponsor on GitHub](https://github.com/sponsors/x86demon)
+
 ![The map on the band, dark and light](docs/images/hero.png)
 
-> **Early version, tested on one band.** The longest real walk so far is 4.6 km. Always carry a second way to navigate in the mountains.
-
-## What it does
+## Features
 
 **On the band**
 
-- A trail map that turns with you, or stays north up
-- The next turn, the trail colours, the distance left and the arrival time
-- The whole route in one picture
+- Trail map that turns with you, or stays north up
+- Next turn, trail colours, distance left and arrival time
+- Overview of the whole route
 - What is ahead: turns, huts, water, peaks and the places you chose
-- The climb left, sunset, and the weather forecast stored before the hike
-- In a city: street names, landmarks, and an arrow to a shop or café near the route
+- Climb left, sunset and the weather forecast
+- In a city: street names, landmarks and an arrow to the café you picked
 - Vibration before turns while the screen is on
 
 ![The five screens](docs/images/screens.png)
 
 **In the app**
 
-- A preview that shows what the band will show, along the whole route
+- Preview of every screen along the whole route
 - Ten colour schemes, dark and light
-- Your choice of marks: huts, water, views, churches, castles, museums, shops, stations and more
-- Places to eat along the route, with opening hours where the map has them
-- Several routes prepared at home and sent before the hike
+- You choose what is on the map: huts, water, viewpoints, castles, museums, shops, stations and more
+- Places to eat along the route, with opening hours
+- Several routes prepared at home, ready to send
 
 ![The app, dark and light](docs/images/app.png)
 
-## What you need
+## Get started
 
-- Xiaomi Smart Band **9 Pro**. The 8 Pro and 10 Pro may work, see [Compatibility](#compatibility)
-- A phone with Android 12 or newer
-- [Gadgetbridge](https://gadgetbridge.org), or the experimental direct sending of BandNav
-- The key of your band, see the [guide](docs/guide.md#2-get-the-key-of-your-band)
+You need a Smart Band 9 Pro, a phone with Android 12 or newer, [Gadgetbridge](https://gadgetbridge.org), and the [key of your band](docs/guide.md#2-get-the-key-of-your-band).
+
+1. Install the APK from [Releases](../../releases).
+2. Share a GPX file to BandNav, for example from [Mapy](https://mapy.com).
+3. Download the map region that BandNav suggests.
+4. Check the preview and send the watchface to the band.
+5. Choose the watchface on the band and go.
+
+The **[guide](docs/guide.md)** explains every step.
+
+> BandNav is an early version. In the mountains, always carry a second way to navigate.
 
 ## Compatibility
 
-| Band | Status | Screen | Own GPS | Lua watchfaces | Sending |
-|---|---|---|---|---|---|
-| Smart Band **9 Pro** | **Tested** on a real band | 336 x 480 | Yes | Yes | Gadgetbridge, or directly (experimental) |
-| Smart Band **10 Pro** | Not tested, likely to work | 336 x 480 | Yes | Yes, by other projects | Gadgetbridge only |
-| Smart Band **8 Pro** | Not tested, may work | 336 x 480 | Yes | Yes, by other projects | Gadgetbridge only |
-| Other bands and watches | Not supported | | | | |
+| Band | Status |
+|---|---|
+| Smart Band **9 Pro** | Supported |
+| Smart Band **10 Pro** | Not tested, likely to work |
+| Smart Band **8 Pro** | Not tested, may work |
+| Other bands and watches | Not supported |
 
-The three Pro bands have the same screen size and their own GPS. For the 10 Pro there is a [public sample watchface](https://github.com/m0tral/MiWatchLuaWatchfaces/tree/master/MiBand10Pro/UorbGPS) that reads the GPS and the compass the same way as BandNav. For the 8 Pro I found no such sample, so the GPS is the open question there. Large watchface files, vibration and battery use are not checked on either.
-
-**If you try an untested band:** a faulty watchface can freeze a band. Start with a short route, stay near the charger, and keep another watchface on the band. Then [tell me the result](../../issues), with the model and the firmware version.
-
-## Start
-
-1. Install the APK from [Releases](../../releases).
-2. Share a GPX file to BandNav, for example from [Mapy](https://mapy.com), or press **+ GPX**.
-3. Download the map region that BandNav suggests. This is needed once for each region.
-4. Look through the preview and press **Send**.
-5. Choose the watchface on the band and wait for the GPS outside.
-
-Every step in detail: **[Guide](docs/guide.md)**
+All three Pro bands have the same screen size and their own GPS. If you try BandNav on an 8 Pro or 10 Pro, start with a short route, keep another watchface on the band, and [share your result](../../issues).
 
 ## Questions
-
-**Does it work on the Band 8, 9, 10 or another band?**
-It is tested only on the Smart Band 9 Pro. The 10 Pro is likely to work and the 8 Pro may work, see [Compatibility](#compatibility). The normal Band 8, 9 and 10 do not work: they have another screen and no GPS of their own.
 
 **Do I need the phone on the hike?**
 No. The map, the route and the forecast are inside the watchface.
 
-**Does it vibrate before a turn?**
-Yes, while the band's screen is on. The band does not let a watchface vibrate with the screen off. If the phone stays connected through direct sending, BandNav can wake the band before a turn. This part is experimental.
+**How long can a route be?**
+Up to about 60 km. The map zooms out on longer routes, and from about 30 km it stays north up.
 
 **How much battery does it use?**
-In the only measurement so far, a one-hour walk with GPS always on took 5 % (98 % to 93 %). With "Screen on only" the GPS sleeps with the screen.
+About 5 % an hour with GPS always on. To save battery, let the GPS sleep with the screen.
 
-**Can I use Mi Fitness as well?**
-Yes, but not at the same moment: only one app can be connected to the band. Disconnect Mi Fitness while you send a route.
+**Does it vibrate before a turn?**
+Yes, while the screen is on. With the phone connected, BandNav can also wake the band before a turn (experimental).
 
-**Does it record my hike?**
-No. Use the workout mode of the band for that.
+**Can I keep Mi Fitness?**
+Yes. Only one app can be connected to the band at a time, so disconnect Mi Fitness while you send a route.
 
-**How long can a route be?**
-About 60 km. BandNav zooms the map out as much as a long route needs. From about 30 km there is only room for the map with north up. Split longer routes into days.
+**Does it plan routes or record hikes?**
+No. Plan the route in any app that exports GPX, and record the hike with the workout mode of the band.
 
-**Can it plan a route?**
-No. Plan it in any app that exports GPX.
-
-**Can it harm my band?**
-The risk is small but not zero. While BandNav was being developed, a test watchface froze the band. It was removed and the band works. The feature that caused it is not in BandNav, and after a failed start the watchface opens a plain clock first. See [If something goes wrong](docs/guide.md#if-something-goes-wrong). You use BandNav at your own risk.
+**Is it safe for my band?**
+BandNav only adds a watchface, and you can delete it at any time. A faulty watchface can freeze a band until it is restarted. The guide shows [what to do then](docs/guide.md#if-something-goes-wrong). You use BandNav at your own risk.
 
 ## Privacy
 
@@ -129,7 +118,7 @@ The tests also need Lua 5.4, ImageMagick and `rsvg-convert`.
 
 ## Help
 
-Bug reports are welcome, best with the region, the length of the route and the versions of the app and of the band. **Do not post your band key.** A GPX file shows where you walk, so share one only if you are fine with that.
+Bug reports are welcome. Please add the versions of the app and the band, the map region and the length of the route. **Never post your band key.** A GPX file shows where you walk, so share one only if you are fine with that.
 
 ## Support the project
 

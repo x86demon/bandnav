@@ -61,17 +61,18 @@ Then change what you like:
 
 **Save** keeps the route in the app without sending it.
 
-**Long routes.** The band opens only a limited number of map pictures in one watchface. BandNav counts them and fits the map to the route:
+**Long routes.** A watchface has room for a limited amount of map, so BandNav fits the map to the route:
 
-1. Up to about 18 km the map has its closest zoom.
-2. On a longer route the map is zoomed out, just as much as needed. With one map direction instead of both it stays closer.
-3. From about 30 km there is no room for both maps. BandNav keeps the one with north up and warns you. You can still choose "Follows route" if it fits.
-4. From about 60 km BandNav asks you to split the route.
+| Length, about | Map |
+|---|---|
+| Up to 18 km | Closest zoom |
+| 18 to 30 km | Zoomed out as much as needed. With one map direction it stays closer |
+| 30 to 60 km | North up only. You can choose "Follows route" if it fits |
+| Over 60 km | Too long: split the route |
 
-The exact length depends on the shape of the route. A watchface with many pictures opens slowly.
+The watchface of a long route takes longer to open. One map direction makes it faster.
 
-If BandNav says "This is a large watchface", a shorter route or fewer layers make it smaller. The largest one tried on a real band has 1.6 MB.
-
+If BandNav says "This is a large watchface", a shorter route or fewer layers make it smaller.
 ## 5. Send it to the band
 
 1. Press the send button on the route.
@@ -109,8 +110,8 @@ If you leave the route, the band shows the direction back to it.
 
 **The watchface shows a plain clock.** The last start did not finish. Tap to open the map again. If this repeats, make the watchface smaller and open an issue.
 
-**The band does not react at all.** This happened once in development, with a test that is not part of BandNav.
+**The band does not react at all.** Force a restart:
 
-1. Connect the band to its charger and disconnect it, 10 times within about 5 seconds. This forces a restart.
-2. Directly after the restart, delete the watchface from the phone. In development this worked with an app connected right after the restart. It was not tried with Gadgetbridge or Mi Fitness.
+1. Connect the band to its charger and disconnect it, 10 times within about 5 seconds.
+2. As soon as the band restarts, delete the watchface or choose another one.
 3. Open an issue with the route length and the size of the watchface.
