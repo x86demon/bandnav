@@ -77,7 +77,7 @@ Yes, while the screen is on. With the phone connected, BandNav can also wake the
 Yes. Only one app can be connected to the band at a time, so disconnect Mi Fitness while you send a route.
 
 **Does it plan routes or record hikes?**
-No. Plan the route in any app that exports GPX, and record the hike with the workout mode of the band.
+No. Plan the route in any app that exports GPX. To record the hike, use an app on your phone: in workout mode the band shows its own screen instead of the watchface.
 
 **Is it safe for my band?**
 BandNav only adds a watchface, and you can delete it at any time. A faulty watchface can freeze a band until it is restarted. The guide shows [what to do then](docs/guide.md#if-something-goes-wrong). You use BandNav at your own risk.
