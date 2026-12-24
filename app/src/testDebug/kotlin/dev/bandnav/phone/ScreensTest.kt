@@ -588,6 +588,17 @@ class ScreensTest {
         assertEquals(theirs, (0..route.metres step 7).map { m -> band.street(m.toDouble()).let { "${it?.first ?: "nil"} ${it?.second ?: "nil"}" } })
     }
 
+    /** For the documentation: the preview at three places of the route. */
+    @Test fun preview() {
+        editor(true)
+        for ((i, metres) in listOf(840.0, 6_200.0, 13_480.0).withIndex()) {
+            editor().along = metres
+            rule.waitForIdle()
+            wait("the tiles of $metres") { editor().let { e -> e.painter!!.placed(metres).all { it.id in e.tiles } } }
+            shot("preview-${i + 1}")
+        }
+    }
+
     /** A route that needs a smaller map, one that has room for the map with north up only, and one that is too long. */
     private fun long(name: String, east: Double, map: MapChoice?, note: String, stairs: Int = 0) {
         prepare(region = true)

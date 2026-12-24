@@ -46,9 +46,11 @@ Only one app can be connected to the band. Before you send, stop Mi Fitness: in 
 1. Plan a route in an app that exports GPX. In Mapy: plan the route, then share or export it as GPX.
 2. Share the file to BandNav, or press **+ GPX** in BandNav.
 3. The first time in a region BandNav offers to download its map. Use Wi-Fi: a region can have some hundred megabytes. BandNav keeps about a third of it.
-4. Drag the arrow along the route and look at the screens of the band in the preview.
+4. Drag the arrow along the coloured line. The preview shows what the band will show at every place of the route.
 
-Then change what you like:
+![The slider under the preview](images/app-preview.png)
+
+Then change what you like. [The app](app.md) shows every choice with pictures.
 
 | Tile | What it does |
 |---|---|
@@ -89,7 +91,7 @@ Send on the day of the hike if you can. The forecast is stored at that moment, a
 
 1. Set the screen-on time of the band to 30 seconds. 10 seconds is too short to look at a map.
 2. Choose the BandNav watchface outside and wait for the GPS.
-3. Tap the screen to go to the next one: **Map, Overview, Ahead, Trip, Settings**.
+3. Tap the screen to go to the next one: **Map, Overview, Ahead, Trip, Settings**. [The watchface](band.md) explains each of them.
 4. On the map, tap the bottom line to see the climb.
 
 The bottom line of the map shows the next place, the street, or a place you chose with a yellow arrow that points to it.

@@ -26,7 +26,7 @@ Free and open source. No account, no ads, no tracking.
 
 **In the app**
 
-- Preview of every screen along the whole route
+- Preview of the whole route: drag the arrow and see what the band will show at every place
 - Ten colour schemes, dark and light
 - You choose what is on the map: huts, water, viewpoints, castles, museums, shops, stations and more
 - Places to eat along the route, with opening hours
@@ -44,7 +44,11 @@ You need a Smart Band 9 Pro, a phone with Android 12 or newer, [Gadgetbridge](ht
 4. Check the preview and send the watchface to the band.
 5. Choose the watchface on the band and go.
 
-The **[guide](docs/guide.md)** explains every step.
+**Documentation**
+
+- [Guide](docs/guide.md): install, connect the band, send a route, solve problems
+- [The app](docs/app.md): preview, map styles, marks, places to eat, routes
+- [The watchface](docs/band.md): every screen of the band explained
 
 > BandNav is an early version. In the mountains, always carry a second way to navigate.
 
