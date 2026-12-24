@@ -15,7 +15,7 @@ android {
         applicationId = "dev.bandnav.phone"
         minSdk = 31
         targetSdk = 36
-        versionCode = 16
+        versionCode = 17
         versionName = "0.9"
     }
     // The key of the releases is not in the repository. BANDNAV_SIGNING names a file with storeFile, storePassword and keyAlias; without it the release stays unsigned.

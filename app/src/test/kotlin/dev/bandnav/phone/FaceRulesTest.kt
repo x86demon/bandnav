@@ -17,4 +17,12 @@ class FaceRulesTest {
         assertNull(FaceRules.problem(face(FaceSize.MAX - overhead)))
         assertEquals(FaceRules.TOO_LARGE, FaceRules.problem(face(FaceSize.MAX - overhead + 4)))
     }
+
+    /** With more files the band shows only a black screen. */
+    @Test fun notMoreFilesThanTheBandOpens() {
+        fun face(files: Int) = FacePacker.pack("167220001", "x", List(files - 1) { "lua/a$it.lua" to ByteArray(4) }.toMap() + ("lua/main.lua" to ByteArray(4)), preview)
+        assertEquals(FaceSize.FILES, FacePacker.count(face(FaceSize.FILES)))
+        assertNull(FaceRules.problem(face(FaceSize.FILES)))
+        assertEquals(FaceRules.TOO_MANY, FaceRules.problem(face(FaceSize.FILES + 1)))
+    }
 }

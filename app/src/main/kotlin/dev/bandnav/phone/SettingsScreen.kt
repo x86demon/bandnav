@@ -99,7 +99,7 @@ fun SettingsScreen(settings: Settings, keys: Keys, bandKey: BandKey, test: suspe
             LayerSwitches(look, Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp), ::change)
         }
         Setting.MARKS -> ChoiceSheet("Marks on the map", close) { MarkChoices(look, emptyList(), ::change) }
-        Setting.MAP -> ChoiceSheet("Map direction", close) { DirectionChoices(look, { null }, ::change) }
+        Setting.MAP -> ChoiceSheet("Map direction", close) { DirectionChoices(look, { null }, change = ::change) }
         Setting.SCREENS -> ChoiceSheet("Screens on the band", close) { ScreenChoices(look, ::change) }
         Setting.WEATHER -> ChoiceSheet("Weather source", close) {
             Column(Modifier.padding(horizontal = 22.dp)) {

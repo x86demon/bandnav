@@ -19,12 +19,21 @@ public data class Turning(val from: Int, val up: Int)
 public enum class MapChoice { BOTH, ROUTE, NORTH }
 
 /** The maps of one choice, as trailmap.lua gives them. turned lists the tiles of each side but north. */
-public class Maps(public val north: Boolean, public val tiles: List<Int>, public val plan: List<Turning>, public val turned: Map<Int, List<Int>>)
+public class Maps(public val north: Boolean, public val tiles: List<Int>, public val plan: List<Turning>, public val turned: Map<Int, List<Int>>) {
+    /** Tiles as files: one for each side a tile is shown from. */
+    public val pictures: Int get() = tiles.size + turned.values.sumOf { it.size }
+}
 
 /** The map picture is cut into square tiles; have lists the numbers (row * cols + column) the map with north up can show. */
-public class TileGrid(public val left: Double, public val top: Double, public val cols: Int, public val rows: Int, public val have: List<Int>) {
+public class TileGrid(
+    public val left: Double, public val top: Double, public val cols: Int, public val rows: Int, public val have: List<Int>,
+    /** Metres in a pixel. */
+    public val mpp: Double = MPP,
+) {
     public companion object {
-        public const val MPP: Double = 1.1 // metres in a pixel, was 1.4
+        public const val MPP: Double = 1.1 // the closest map
+        /** A long route gets the first of these with which the band can open its watchface. */
+        public val ZOOMS: List<Double> = listOf(MPP, 1.2, 1.3, 1.4, 1.5, 1.6, 1.8, 2.0)
         public const val TILE: Int = 180
     }
 }

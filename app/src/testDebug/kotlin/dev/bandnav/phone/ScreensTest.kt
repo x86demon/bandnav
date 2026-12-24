@@ -160,7 +160,7 @@ class ScreensTest {
     private fun newChoices() {
         tile("Map direction") {
             shot("choices-map")
-            rule.onNodeWithText("Smallest file, best for long routes").performScrollTo().performClick()
+            rule.onNodeWithText("Like a paper map, best for long routes").performScrollTo().performClick()
             built("north up")
             shot("choices-north")
         }
@@ -587,6 +587,33 @@ class ScreensTest {
         val theirs = process.inputStream.bufferedReader().readLines()
         assertEquals(theirs, (0..route.metres step 7).map { m -> band.street(m.toDouble()).let { "${it?.first ?: "nil"} ${it?.second ?: "nil"}" } })
     }
+
+    /** A route that needs a smaller map, one that has room for the map with north up only, and one that is too long. */
+    private fun long(name: String, east: Double, map: MapChoice?, note: String, stairs: Int = 0) {
+        prepare(region = true)
+        // Stairs of 600 m need the map from two sides everywhere.
+        val points = List(400) {
+            val (x, y) = if (stairs > 0) (it + 1) / 2 to it / 2 else it to 0
+            "<trkpt lat=\"${50.15 + y * 0.0054}\" lon=\"${15.4 + x * east / 400}\"><ele>300</ele></trkpt>"
+        }.take(if (stairs > 0) stairs else 400)
+        start(true, share = points.joinToString("", "<gpx><trk><name>Long walk</name><trkseg>", "</trkseg></trk></gpx>").toByteArray())
+        wait("the note") { shows(note, part = true) }
+        if (map == null) return
+        built("the file is built")
+        val editor = editor()
+        println("long: ${editor.band!!.route.metres} m, ${editor.look.map}, ${editor.band!!.route.tiles.mpp} m/px, ${dev.bandnav.core.FacePacker.count(editor.face!!)} files, ${editor.face!!.size} bytes")
+        org.junit.Assert.assertEquals(map, editor.look.map)
+        org.junit.Assert.assertNull(FaceRules.problem(editor.face!!))
+        org.junit.Assert.assertEquals("the choice for other routes stays", MapChoice.BOTH, app.settings.look.map)
+        shot(name)
+        rule.onNode(hasText("Map direction") and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the choices") { shows("Like a paper map, best for long routes") }
+        if (map == MapChoice.NORTH) wait("the choice that is closed") { shows("Too many map pictures for this route") }
+        shot("$name-choices")
+    }
+    @Test fun longRoute() = long("long", 0.36, MapChoice.BOTH, "zoomed out to fit the band")
+    @Test fun longerRoute() = long("longer", 3.36, MapChoice.NORTH, "only the map with north up", stairs = 90)
+    @Test fun tooLongRoute() = long("too-long", 3.36, null, "too long for the band", stairs = 240)
 
     @Test fun olderLight() = older(dark = false)
     @Test fun olderDark() = older(dark = true)

@@ -61,7 +61,16 @@ Then change what you like:
 
 **Save** keeps the route in the app without sending it.
 
-If BandNav says "This is a large watchface", a shorter route, fewer layers or one map direction make it smaller. Watchfaces above 1 MB are little tested.
+**Long routes.** The band opens only a limited number of map pictures in one watchface. BandNav counts them and fits the map to the route:
+
+1. Up to about 18 km the map has its closest zoom.
+2. On a longer route the map is zoomed out, just as much as needed. With one map direction instead of both it stays closer.
+3. From about 30 km there is no room for both maps. BandNav keeps the one with north up and warns you. You can still choose "Follows route" if it fits.
+4. From about 60 km BandNav asks you to split the route.
+
+The exact length depends on the shape of the route. A watchface with many pictures opens slowly.
+
+If BandNav says "This is a large watchface", a shorter route or fewer layers make it smaller. The largest one tried on a real band has 1.6 MB.
 
 ## 5. Send it to the band
 
@@ -95,6 +104,8 @@ If you leave the route, the band shows the direction back to it.
 **The key is refused.** The band was unpaired or reset, so there is a new key. Get it again.
 
 **There are no shops or places to eat.** The map was downloaded with an older version of BandNav. Update the region in **Maps**.
+
+**The screen of the band stays black.** Touch and hold the screen, choose another watchface and delete the black one. Then open an issue with the route length and the size of the watchface.
 
 **The watchface shows a plain clock.** The last start did not finish. Tap to open the map again. If this repeats, make the watchface smaller and open an issue.
 

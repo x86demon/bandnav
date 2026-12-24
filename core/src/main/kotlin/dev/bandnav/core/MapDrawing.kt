@@ -10,7 +10,7 @@ public object MapDrawing {
     /** The large map that is cut into tiles. */
     public fun map(route: RouteModel, near: Near, scheme: Scheme, layers: Layers): Drawing {
         val grid = route.tiles
-        val out = Canvas(route, scheme, grid.left, grid.top, TileGrid.MPP, grid.cols * TileGrid.TILE, grid.rows * TileGrid.TILE)
+        val out = Canvas(route, scheme, grid.left, grid.top, grid.mpp, grid.cols * TileGrid.TILE, grid.rows * TileGrid.TILE)
         if (layers.forest) out.forests(near)
         if (layers.buildings) out.buildings(near)
         if (layers.streams) for (w in near.water) out.line(route.ground.pos(w.line), scheme.water)

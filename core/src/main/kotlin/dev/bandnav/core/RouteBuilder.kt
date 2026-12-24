@@ -10,13 +10,12 @@ public object RouteBuilder {
     private const val MAX_METRES = 300_000
     private const val OVER_PAD = 28
     private const val FLAT = 10 // metres
-    private const val HALF_W = 194 * TileGrid.MPP // metres seen around the position, with 26 pixels more for a position beside the route
-    private const val HALF_H = 272 * TileGrid.MPP
+    private const val HALF_W = 194 // pixels seen around the position, with 26 more for a position beside the route
+    private const val HALF_H = 272
     // On the map that follows the route you are lower: pixels seen ahead, behind (with the climb panel open) and to each side.
     private const val AHEAD = 318
     private const val BEHIND = 272
     private const val SIDE = 194
-    private const val EDGE = AHEAD * TileGrid.MPP // metres of map around the whole route: any side of it can be ahead
     private const val PLAN_BACK = 20 // metres
     private const val PLAN_AHEAD = 80 // metres
     private const val PLAN_LIMIT = 70 // degrees
@@ -29,7 +28,7 @@ public object RouteBuilder {
         val n = (path.total / STEP).toInt() + 1
         val range = if (path.ele.any { it == null }) null else path.ele.maxOf { it!! } - path.ele.minOf { it!! }
         val flat = range?.takeIf { it < FLAT }?.let(::roundEven)
-        val grid = tiles(path, n)
+        val grid = tiles(path, n, TileGrid.MPP)
         val plan = plan(path)
         return RouteModel(
             gpx.name?.ifBlank { null } ?: "Hike", ground, path, simplify(path.points, 3.0),
@@ -37,6 +36,13 @@ public object RouteBuilder {
             points(path, ground, n, near.pois), if (range == null || flat != null) emptyList() else heights(path), flat, grid, overview(path.points),
             plan, turned(path, n, grid, plan), StreetFinder(path, ground, n).streets(near.ways),
         )
+    }
+
+    /** The same route on a map with so many metres in a pixel. */
+    public fun zoom(route: RouteModel, mpp: Double): RouteModel = if (mpp == route.tiles.mpp) route else with(route) {
+        val n = (path.total / STEP).toInt() + 1
+        val grid = tiles(path, n, mpp)
+        RouteModel(name, ground, path, kept, sections, turns, points, heights, flat, grid, overview, plan, turned(path, n, grid, plan), streets)
     }
 
     private fun path(gpx: Gpx, ground: Ground): RoutePath {
@@ -92,22 +98,25 @@ public object RouteBuilder {
     private fun short(name: String) =
         if (name.codePointCount(0, name.length) <= 17) name else name.substring(0, name.offsetByCodePoints(0, 16)).trimEnd() + "."
 
-    private fun tiles(path: RoutePath, n: Int): TileGrid {
-        val size = TileGrid.TILE * TileGrid.MPP
-        val left = path.points.minOf { it.x } - EDGE
-        val right = path.points.maxOf { it.x } + EDGE
-        val top = path.points.maxOf { it.y } + EDGE
-        val bottom = path.points.minOf { it.y } - EDGE
+    private fun tiles(path: RoutePath, n: Int, mpp: Double): TileGrid {
+        val size = TileGrid.TILE * mpp
+        val edge = AHEAD * mpp // metres of map around the whole route: any side of it can be ahead
+        val halfW = HALF_W * mpp
+        val halfH = HALF_H * mpp
+        val left = path.points.minOf { it.x } - edge
+        val right = path.points.maxOf { it.x } + edge
+        val top = path.points.maxOf { it.y } + edge
+        val bottom = path.points.minOf { it.y } - edge
         val cols = ceil((right - left) / size).toInt()
         val rows = ceil((top - bottom) / size).toInt()
         val have = sortedSetOf<Int>()
         for (j in 0 until n) {
             val p = path.at(j * STEP.toDouble())
-            for (r in maxOf(0, floor((top - p.y - HALF_H) / size).toInt())..minOf(rows - 1, floor((top - p.y + HALF_H) / size).toInt()))
-                for (c in maxOf(0, floor((p.x - HALF_W - left) / size).toInt())..minOf(cols - 1, floor((p.x + HALF_W - left) / size).toInt()))
+            for (r in maxOf(0, floor((top - p.y - halfH) / size).toInt())..minOf(rows - 1, floor((top - p.y + halfH) / size).toInt()))
+                for (c in maxOf(0, floor((p.x - halfW - left) / size).toInt())..minOf(cols - 1, floor((p.x + halfW - left) / size).toInt()))
                     have += r * cols + c
         }
-        return TileGrid(left, top, cols, rows, have.toList())
+        return TileGrid(left, top, cols, rows, have.toList(), mpp)
     }
 
     /** The way ahead must differ from the side that is up for a while, and the turn begins at the bend. */
@@ -146,8 +155,8 @@ public object RouteBuilder {
         for (j in 0 until n) {
             val s = j * STEP
             val p = path.at(s.toDouble())
-            val px = (p.x - grid.left) / TileGrid.MPP
-            val py = (grid.top - p.y) / TileGrid.MPP
+            val px = (p.x - grid.left) / grid.mpp
+            val py = (grid.top - p.y) / grid.mpp
             while (first + 1 < plan.size && s > plan[first + 1].from + OVERLAP) first++
             var k = first
             while (k < plan.size && s >= plan[k].from - OVERLAP) {

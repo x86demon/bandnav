@@ -103,7 +103,7 @@ class LookPictures(val route: RouteModel, near: Near, val scheme: Scheme, val lo
             val p = route.path.at(at)
             val g = route.tiles
             val map = MapDrawing.map(route, near, scheme, layers)
-            return AndroidRasteriser.bitmap(map, ((p.x - g.left) / TileGrid.MPP).toInt() - w / 2, ((g.top - p.y) / TileGrid.MPP).toInt() - h / 2, w, h)
+            return AndroidRasteriser.bitmap(map, ((p.x - g.left) / g.mpp).toInt() - w / 2, ((g.top - p.y) / g.mpp).toInt() - h / 2, w, h)
         }
     }
 }

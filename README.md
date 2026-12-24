@@ -84,6 +84,9 @@ Yes, but not at the same moment: only one app can be connected to the band. Disc
 **Does it record my hike?**
 No. Use the workout mode of the band for that.
 
+**How long can a route be?**
+About 60 km. BandNav zooms the map out as much as a long route needs. From about 30 km there is only room for the map with north up. Split longer routes into days.
+
 **Can it plan a route?**
 No. Plan it in any app that exports GPX.
 

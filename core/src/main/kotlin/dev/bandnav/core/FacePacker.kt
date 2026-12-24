@@ -82,6 +82,9 @@ public object FacePacker {
     /** Throws FaceException unless the file is whole. */
     public fun check(face: ByteArray): Unit = FaceCheck.run(face)
 
+    /** The number of files in a whole watchface. */
+    public fun count(face: ByteArray): Int = ByteBuffer.wrap(face).order(ByteOrder.LITTLE_ENDIAN).getInt(0xB0 + 8 * 5)
+
     /** The same watchface with another name. */
     public fun rename(face: ByteArray, name: String): ByteArray {
         require(face.size > TABLE && little(face).getInt(0) == MAGIC) { "not a watchface" }

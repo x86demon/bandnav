@@ -11,7 +11,7 @@ public object TrailmapLua {
         val lines = listOf(
             "name = ${quoted(name)}",
             "lat0 = ${decimal(ground.lat0, 6)}, lon0 = ${decimal(ground.lon0, 6)}, kx = ${decimal(ground.kx, 3)}, ky = ${Ground.KY.toInt()}",
-            "left = ${decimal(tiles.left, 1)}, top = ${decimal(tiles.top, 1)}, mpp = ${TileGrid.MPP}, tile = ${TileGrid.TILE}, " +
+            "left = ${decimal(tiles.left, 1)}, top = ${decimal(tiles.top, 1)}, mpp = ${tiles.mpp}, tile = ${TileGrid.TILE}, " +
                 "cols = ${tiles.cols}, rows = ${tiles.rows}, total = $metres",
             "tiles = " + table(maps.tiles) { "[$it] = true" },
             "north = ${maps.north}, plan = " + table(maps.plan) { "{${it.from},${it.up}}" },

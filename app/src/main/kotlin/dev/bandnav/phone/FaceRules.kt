@@ -4,15 +4,18 @@ import dev.bandnav.core.FaceException
 import dev.bandnav.core.FacePacker
 import dev.bandnav.core.FaceSize
 
-/** A file leaves the app only when it is whole and not too large. Call off the main thread. */
+/** A file leaves the app only when it is whole and the band can open it. Call off the main thread. */
 object FaceRules {
     const val DAMAGED = "This watchface file is damaged. Build it again."
     const val TOO_LARGE = "This watchface is too large to send or save. A shorter route or fewer layers help."
 
+    const val TOO_MANY = "This watchface has too many map pictures, and the band would stay black. Open the route and send it from there: BandNav then makes a smaller one."
+    const val TOO_LONG = "This route is too long for the band. Split it into two shorter routes."
+
     /** Why the file cannot be sent or saved, or null. */
     fun problem(face: ByteArray): String? = if (face.size > FaceSize.MAX) TOO_LARGE else try {
         FacePacker.check(face)
-        null
+        if (FacePacker.count(face) > FaceSize.FILES) TOO_MANY else null
     } catch (e: FaceException) {
         DAMAGED
     }

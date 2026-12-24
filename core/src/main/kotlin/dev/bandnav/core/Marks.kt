@@ -35,9 +35,9 @@ public object Marks {
     public const val REACH: Int = 150 // metres from the route
     /** A favourite may be a street further. */
     public const val FAR: Int = 300
-    private const val CLEAR = 33 * TileGrid.MPP // from the middle of the line to that of a symbol
-    private const val APART = 46 * TileGrid.MPP
-    private const val SHIFT = 45 // metres that a symbol may stand away from its place
+    private const val CLEAR = 33 // pixels from the middle of the line to that of a symbol
+    private const val APART = 46 // pixels
+    private const val SHIFT = 41 // pixels that a symbol may stand away from its place
     private const val SAME = 100 // metres: of several nameless shelters or springs in one place, one is enough
     private val KINDS = mapOf(
         "alpine_hut" to Mark.Kind.HUT, "wilderness_hut" to Mark.Kind.HUT, "shelter" to Mark.Kind.ROOF, "spring" to Mark.Kind.WATER,
@@ -49,6 +49,9 @@ public object Marks {
 
     public fun find(route: RouteModel, pois: List<Poi>, wish: Wish = Wish()): List<Mark> {
         val step = 4.0
+        val mpp = route.tiles.mpp
+        fun free(place: Pos, near: List<Pos>, found: List<Mark>) =
+            spots(place, (SHIFT * mpp).toInt()).firstOrNull { s -> near.none { it.to(s) < CLEAR * mpp } && found.none { it.at.to(s) < APART * mpp } }
         val line = HashMap<Long, MutableList<Pos>>()
         for (i in 0..(route.path.total / step).toInt()) route.path.at(i * step).let { line.getOrPut(cell(it.x, it.y, REACH)) { ArrayList() } += it }
         fun around(p: Pos) = (-1..1).flatMap { a -> (-1..1).flatMap { b -> line[cell(p.x + a * REACH, p.y + b * REACH, REACH)].orEmpty() } }
@@ -62,7 +65,7 @@ public object Marks {
             val place = route.ground.pos(p.lat, p.lon)
             val near = around(place)
             val picked = p.id in wish.picked
-            val free = spots(place).firstOrNull { s -> near.none { it.to(s) < CLEAR } && found.none { it.at.to(s) < APART } } ?: if (picked) place else continue
+            val free = free(place, near, found) ?: if (picked) place else continue
             // Shops of one chain can stand at every corner: the list of what comes next names one in half a kilometre.
             val name = p.name!!
             val list = picked || listed[name].let { it == null || way.at.first() - it >= 500 }
@@ -81,7 +84,7 @@ public object Marks {
                 if (nameless.any { it.first == p.kind && it.second.to(place) < SAME }) continue
                 nameless += p.kind to place
             }
-            val free = spots(place).firstOrNull { s -> near.none { it.to(s) < CLEAR } && found.none { it.at.to(s) < APART } } ?: continue
+            val free = free(place, near, found) ?: continue
             found += Mark(KINDS.getValue(p.kind), free)
         }
         return found
@@ -94,9 +97,9 @@ public object Marks {
     }
 
     /** The place itself, then circles around it that grow. */
-    private fun spots(p: Pos) = sequence {
+    private fun spots(p: Pos, metres: Int) = sequence {
         yield(p)
-        for (r in 5..SHIFT step 5) for (k in 0 until 16) {
+        for (r in 5..metres step 5) for (k in 0 until 16) {
             val a = k * Math.PI / 8
             yield(Pos(p.x + r * Math.sin(a), p.y + r * Math.cos(a)))
         }

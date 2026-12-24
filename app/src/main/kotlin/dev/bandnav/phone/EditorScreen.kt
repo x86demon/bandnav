@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.bandnav.core.FaceSize
+import dev.bandnav.core.MapChoice
 import dev.bandnav.core.Gps
 import dev.bandnav.core.RouteModel
 import dev.bandnav.core.Scheme
@@ -169,7 +170,7 @@ fun EditorScreen(editor: Editor, jobs: Map<String, Job>, regions: Regions, busy:
             if (editor.look.buildings && editor.withoutBuildings.isNotEmpty()) OldMaps(editor.withoutBuildings, "Buildings need a new map", jobs, regions)
             else if (editor.withoutStreets.isNotEmpty()) OldMaps(editor.withoutStreets, "Street names need a new map", jobs, regions)
         }
-        Choices.MAP -> ChoiceSheet("Map direction", close, low = true) { DirectionChoices(editor.look, editor::size, editor::choose) }
+        Choices.MAP -> ChoiceSheet("Map direction", close, low = true) { DirectionChoices(editor.look, editor::size, editor::fits, editor::choose) }
         Choices.SCREENS -> ChoiceSheet("Screens on the band", close, low = true) { ScreenChoices(editor.look, editor::choose) }
         Choices.MARKS -> ChoiceSheet("Marks on the map", close, low = true) {
             MarkChoices(editor.look, editor.chains, editor::choose)
@@ -221,6 +222,11 @@ private fun Problems(editor: Editor) {
     editor.buildProblem?.let { Note(Icons.warning, it, hues.alert, side) }
     if (editor.tooLarge) Note(Icons.warning, FaceRules.TOO_LARGE, hues.alert, side)
     else if (bytes != null && bytes > FaceSize.WARN) Note(Icons.warning, "This is a large watchface. A shorter route or fewer layers make it smaller.", hues.alert, side)
+    if (editor.reduced && editor.buildProblem == null) Note(
+        Icons.warning, "This route is very long. The watchface has only the map with north up: it does not turn with the route.", hues.alert, side,
+    ) else if (editor.zoomedOut && editor.buildProblem == null) Note(
+        Icons.map, "Long route: the map is zoomed out to fit the band." + if (editor.closer) " With one map direction it is closer." else "", hues.tint, side,
+    )
     if (editor.withoutMap && !editor.hasMap) Note(Icons.warning, "A part of the map is missing. There the watchface shows only the line of the route.", hues.alert, side)
 }
 

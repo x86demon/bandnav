@@ -1,7 +1,26 @@
 package dev.bandnav.core
 
 /** Scripts and screen icons of the watchface by file name, from the assets of the app: face/lua and face/icons/dark and light. */
-public class FaceAssets(public val lua: Map<String, ByteArray>, public val icons: Map<Base, Map<String, ByteArray>>)
+public class FaceAssets(public val lua: Map<String, ByteArray>, public val icons: Map<Base, Map<String, ByteArray>>) {
+    /** Files a watchface of this route can have at most. See FaceSize.FILES. */
+    public fun files(route: RouteModel, choice: MapChoice): Int = lua.size + icons.values.maxOf { it.size } + OTHERS + route.maps(choice).pictures
+
+    /** For each choice of maps the band can open, the route with the closest map that fits. */
+    public fun fit(route: RouteModel): Map<MapChoice, RouteModel> {
+        val found = HashMap<MapChoice, RouteModel>()
+        for (mpp in TileGrid.ZOOMS) {
+            val zoomed = RouteBuilder.zoom(route, mpp)
+            for (choice in MapChoice.entries) if (choice !in found && files(zoomed, choice) <= FaceSize.FILES) found[choice] = zoomed
+            if (found.size == MapChoice.entries.size) break
+        }
+        return found
+    }
+
+    private companion object {
+        /** theme, trailmap, streets, setup, marks, forecast and the overview. */
+        const val OTHERS = 7
+    }
+}
 
 /** A watchface with its pictures drawn, but not yet packed: choices and weather can still change. */
 public class Drawn internal constructor(

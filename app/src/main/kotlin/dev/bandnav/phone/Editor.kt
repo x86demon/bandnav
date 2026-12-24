@@ -28,6 +28,7 @@ import dev.bandnav.core.RouteBuilder
 import dev.bandnav.core.RouteModel
 import dev.bandnav.core.Scheme
 import dev.bandnav.core.Schemes
+import dev.bandnav.core.TileGrid
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +110,10 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
     var face by mutableStateOf<ByteArray?>(null); private set
     var buildProblem by mutableStateOf<String?>(null); private set
     val tooLarge get() = (face?.size ?: 0) > FaceSize.MAX
+    /** The route for each map direction the band can open, with the closest map that fits. */
+    private var zooms by mutableStateOf(emptyMap<MapChoice, RouteModel>())
+    /** The map direction was changed because the chosen one has too many pictures for the band. */
+    var reduced by mutableStateOf(false); private set
     /** The pictures of the watchface for the chosen look, from which the file is packed. */
     private var drawn: Drawn? = null
     private var waiting: CompletableDeferred<Drawn>? = null
@@ -216,11 +221,16 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
                 withoutStreets = cover?.installed.orEmpty().filter { made[it.id]?.streets == null }
                 withoutShops = cover?.installed.orEmpty().filter { made[it.id]?.shops == null }
                 val map = app.regions.near(route.points, cover?.installed.orEmpty().map { it.id })
-                val model = withContext(Dispatchers.Default) { RouteBuilder.build(route, map) }
+                val closest = withContext(Dispatchers.Default) { RouteBuilder.build(route, map) }
+                val possible = withContext(Dispatchers.Default) { app.faceFiles.all.fit(closest) }
+                val choice = listOf(look.map, MapChoice.NORTH).firstOrNull { it in possible } ?: look.map
+                val model = possible[choice] ?: closest
                 near = map
                 val first = band == null || !hasMap
                 hasMap = cover != null && open.isEmpty()
                 band = withContext(Dispatchers.Default) { BandRoute(model, kmh) }.also { if (first) along = it.showcase }
+                zooms = possible
+                if (choice != look.map) { look = look.copy(map = choice); reduced = true }
                 mark()
                 foods = withContext(Dispatchers.Default) { Places.toEat(model, map.pois) }
                 chains = withContext(Dispatchers.Default) { map.pois.mapNotNull { it.brand }.groupingBy { it }.eachCount().entries.sortedWith(compareBy({ -it.value }, { it.key })).take(12).map { it.key } }
@@ -269,11 +279,16 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
         if (next == look) return
         val before = look
         look = next
+        val zoomed = zooms[next.map]?.takeIf { it !== band?.route }
+        if (next.map != before.map) {
+            reduced = false
+            if (zoomed != null) band = BandRoute(zoomed, kmh)
+        }
         // The choices for the band are those of the next new route.
         if (next.withBandOf(before) != next) settings.look = settings.look.withBandOf(next)
         // The names are the same person's on every route.
         if (next.favourites != before.favourites) settings.look = settings.look.copy(favourites = next.favourites)
-        if (next.wish != before.wish) mark()
+        if (next.wish != before.wish || zoomed != null) mark()
         if (next.pictures != before.pictures) band?.let { b -> near?.let { redraw(b.route, it, newRoute = false) } }
     }
 
@@ -286,14 +301,22 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
         markWork = scope.launch { band.marks = withContext(Dispatchers.Default) { Marks.find(band.route, pois, wish) } }
     }
 
+    /** The band can open a watchface with this map of the route. */
+    fun fits(choice: MapChoice): Boolean = band == null || choice in zooms
+
+    /** The map is further away than on a short route, so that the band can open it. */
+    val zoomedOut get() = band.let { it != null && it.route.tiles.mpp > TileGrid.MPP }
+    /** Another map direction shows this route closer. */
+    val closer get() = band.let { b -> b != null && zooms.values.any { it.tiles.mpp < b.route.tiles.mpp } }
+
     /** The size of the file with this map: the real one once it is built, else an estimate. */
     fun size(choice: MapChoice): Pair<Long, Boolean>? {
         val built = face
         if (built != null && choice == look.map) return built.size.toLong() to true
-        val route = band?.route ?: return null
+        val route = zooms[choice] ?: return null
         val (fixed, tile) = parts ?: return null
         val maps = route.maps(choice)
-        return fixed + tile * (maps.tiles.size + maps.turned.values.sumOf { it.size }) to false
+        return fixed + tile * maps.pictures to false
     }
 
     fun choose(scheme: Scheme) = choose(look.with(scheme))
@@ -355,6 +378,12 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
         drawn = null
         building = 0f
         buildProblem = null
+        // Before a map is loaded for it.
+        if (!fits(wanted.map)) {
+            buildProblem = FaceRules.TOO_LONG
+            waiting?.completeExceptionally(IOException(FaceRules.TOO_LONG))
+            return
+        }
         if (!hasMap && !withoutMap) return
         val id = number.toString()
         buildWork = scope.launch {

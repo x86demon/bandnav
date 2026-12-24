@@ -57,8 +57,8 @@ class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val 
         val g = route.tiles
         val up = up(along)
         val size = TileGrid.TILE
-        val x = (p.x - g.left) / TileGrid.MPP
-        val y = (g.top - p.y) / TileGrid.MPP
+        val x = (p.x - g.left) / g.mpp
+        val y = (g.top - p.y) / g.mpp
         val px = when (up) { 90 -> y; 180 -> g.cols * size - x; 270 -> g.rows * size - y; else -> x }
         val py = when (up) { 90 -> g.cols * size - x; 180 -> g.rows * size - y; 270 -> x; else -> y }
         val cols = if (up % 180 == 0) g.cols else g.rows
@@ -155,8 +155,8 @@ class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val 
         val up = up(along)
         var room = 8
         for (m in band.marks) {
-            val e = (m.at.x - here.x) / TileGrid.MPP
-            val n = (m.at.y - here.y) / TileGrid.MPP
+            val e = (m.at.x - here.x) / route.tiles.mpp
+            val n = (m.at.y - here.y) / route.tiles.mpp
             val (dx, dy) = when (up) { 90 -> -n to -e; 180 -> -e to n; 270 -> n to e; else -> e to -n }
             val x = floor(MX + dx + 0.5).toInt()
             val y = floor(markerY(panel) + dy + 0.5).toInt()

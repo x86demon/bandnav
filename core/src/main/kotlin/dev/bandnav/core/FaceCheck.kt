@@ -6,9 +6,11 @@ import java.nio.ByteOrder
 /** A watchface file is not whole. The message says what is wrong, for developers. */
 public class FaceException(message: String) : Exception(message)
 
-/** Sizes of a finished file, chosen by BandNav. */
+/** Limits of a finished file. */
 public object FaceSize {
-    public const val WARN: Int = 1_000_000
+    /** Tried on a Smart Band 9 Pro: 1,000 files open, with 1,053 the band stays black. 1.6 MB in 632 files open too. */
+    public const val FILES: Int = 1_000
+    public const val WARN: Int = 1_600_000
     public const val MAX: Int = 3_000_000
 }
 

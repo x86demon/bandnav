@@ -29,12 +29,12 @@ import dev.bandnav.core.MapChoice
 
 /** What the watchface does on the band: direction of the map, screens, start and weather. For one route, and in the settings for the next ones. */
 @Composable
-fun DirectionChoices(look: Look, size: (MapChoice) -> Pair<Long, Boolean>?, change: (Look) -> Unit) = Column(Modifier.padding(horizontal = 16.dp).selectableGroup(), Arrangement.spacedBy(8.dp)) {
+fun DirectionChoices(look: Look, size: (MapChoice) -> Pair<Long, Boolean>?, fits: (MapChoice) -> Boolean = { true }, change: (Look) -> Unit) = Column(Modifier.padding(horizontal = 16.dp).selectableGroup(), Arrangement.spacedBy(8.dp)) {
     for ((choice, title, line) in listOf(
         Triple(MapChoice.BOTH, "Follows route and north up", "You choose on the band"),
         Triple(MapChoice.ROUTE, "Follows route", "The way ahead is mostly up"),
-        Triple(MapChoice.NORTH, "North up", "Smallest file, best for long routes"),
-    )) Direction(look.map == choice, title, line, size(choice)) { change(look.copy(map = choice)) }
+        Triple(MapChoice.NORTH, "North up", "Like a paper map, best for long routes"),
+    )) fits(choice).let { can -> Direction(look.map == choice, title, if (can) line else "Too many map pictures for this route", if (can) size(choice) else null, can) { change(look.copy(map = choice)) } }
 }
 
 val MapChoice.short get() = when (this) { MapChoice.BOTH -> "Route + north"; MapChoice.ROUTE -> "Follows route"; MapChoice.NORTH -> "North up" }
@@ -78,11 +78,11 @@ fun Quiet(text: String, modifier: Modifier = Modifier) = Text(text, modifier, co
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Direction(on: Boolean, title: String, line: String, size: Pair<Long, Boolean>?, choose: () -> Unit) {
+private fun Direction(on: Boolean, title: String, line: String, size: Pair<Long, Boolean>?, can: Boolean, choose: () -> Unit) {
     val h = hues
     val shape = RoundedCornerShape(24.dp)
     Row(
-        Modifier.fillMaxWidth().clip(shape).background(h.sunk).border(3.dp, if (on) h.accent else h.sunk, shape).selectable(on, role = Role.RadioButton, onClick = choose).padding(16.dp),
+        Modifier.fillMaxWidth().clip(shape).background(h.sunk).border(3.dp, if (on) h.accent else h.sunk, shape).selectable(on, enabled = can, role = Role.RadioButton, onClick = choose).padding(16.dp),
         Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
         Box(Modifier.size(24.dp).background(if (on) h.accent else h.sunk, CircleShape).border(2.dp, if (on) h.accent else h.muted, CircleShape), Alignment.Center) {
@@ -91,7 +91,7 @@ private fun Direction(on: Boolean, title: String, line: String, size: Pair<Long,
         Column(Modifier.weight(1f)) {
             // With large text the size goes under the title.
             FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                Text(title, Modifier.padding(end = 8.dp), style = Type.strong)
+                Text(title, Modifier.padding(end = 8.dp), color = if (can) h.ink else h.muted, style = Type.strong)
                 size?.let { Text(sizeText(it), color = if (on) h.ink else h.muted, style = Type.small) }
             }
             Quiet(line, Modifier.padding(top = 2.dp))

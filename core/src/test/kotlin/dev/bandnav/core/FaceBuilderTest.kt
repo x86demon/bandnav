@@ -31,6 +31,33 @@ class FaceBuilderTest {
         }
     }
 
+    /** The number is known before anything is drawn, and never too low. */
+    @Test fun countsTheFiles() {
+        for (choice in MapChoice.entries) {
+            val face = FaceBuilder(assets(), Java2D).build("167220001", "x", route, Reference.near, Schemes.dark, Layers(), map = choice)
+            val told = assets().files(route, choice)
+            println("files: $choice ${FacePacker.count(face)}, told $told")
+            assertTrue(told - FacePacker.count(face) in 0..7)
+        }
+    }
+
+    /** A long route gets a map further away, and one far too long gets none. */
+    @Test fun zoomsOutToFit() {
+        fun walk(km: Int) = RouteBuilder.build(Gpx("x", List(km * 10) { GpxPoint(50 + (it % 40) * 0.0002, 15 + it * 0.0014, 300.0) }), Near(emptyList(), emptyList(), emptyList()))
+        assertEquals(MapChoice.entries.associateWith { 1.1 }, assets().fit(walk(8)).mapValues { it.value.tiles.mpp })
+        for (km in listOf(16, 20, 30, 40, 60, 90)) {
+            val route = walk(km)
+            val fit = assets().fit(route)
+            println("zoom: ${route.metres} m " + MapChoice.entries.map { fit[it]?.tiles?.mpp })
+            for ((choice, r) in fit) {
+                assertTrue(assets().files(r, choice) <= FaceSize.FILES)
+                TileGrid.ZOOMS.filter { it < r.tiles.mpp }.forEach { assertTrue(assets().files(RouteBuilder.zoom(route, it), choice) > FaceSize.FILES) }
+                assertTrue("mpp = ${r.tiles.mpp}," in TrailmapLua.write(r, choice = choice))
+            }
+        }
+        assertTrue(assets().fit(walk(90)).isEmpty())
+    }
+
     /** What buildings cost. */
     @Test fun sizeWithBuildings() {
         val scheme = Schemes.light
