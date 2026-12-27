@@ -16,7 +16,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = 25
-        versionName = "0.10-test2"
+        versionName = "0.10-test"
     }
     // The key of the releases is not in the repository. BANDNAV_SIGNING names a file with storeFile, storePassword and keyAlias; without it the release stays unsigned.
     val signing = providers.environmentVariable("BANDNAV_SIGNING").orNull?.let(::File)
