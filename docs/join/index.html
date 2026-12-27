@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Join a hike with BandNav</title>
+<style>
+body { margin: 0; background: #f4eee1; color: #16241c; font: 18px/1.5 system-ui, sans-serif }
+main { max-width: 26rem; margin: 0 auto; padding: 3rem 1.25rem }
+h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .5rem }
+a.main { display: block; margin: 1.5rem 0; padding: 1rem; border-radius: 2rem; background: #ffc800; color: #14241b; text-align: center; font-weight: 600; text-decoration: none }
+a { color: #1c5a41 }
+small { color: #55645a }
+@media (prefers-color-scheme: dark) { body { background: #0b1510; color: #f2eddf } a { color: #9fd3b4 } small { color: #a9b8ac } }
+</style>
+</head>
+<body>
+<main>
+<h1>You are invited to a hike</h1>
+<p id="text">Your friend shares a route with you. On the way you see each other on the map, by Bluetooth and without internet.</p>
+<a class="main" id="open" href="#">Open in BandNav</a>
+<p>No BandNav on this phone yet? <a href="https://github.com/x86demon/bandnav/releases/latest">Get it for Android</a>, then come back to this page. You need no band.</p>
+<p><small>The route and the key of your group are in the part of the link after the # sign. Your browser keeps that part on your phone and does not send it to this site.</small></p>
+</main>
+<script>
+var code = location.hash.slice(1);
+if (/^[A-Za-z0-9_-]{40,}$/.test(code)) document.getElementById("open").href = "bandnav://join/" + code;
+else {
+  document.getElementById("open").remove();
+  document.getElementById("text").textContent = "This link is not complete. Ask your friend to send it again, or scan the code on their phone.";
+}
+</script>
+</body>
+</html>
