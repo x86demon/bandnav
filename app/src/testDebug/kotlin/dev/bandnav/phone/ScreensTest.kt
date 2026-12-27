@@ -710,7 +710,7 @@ class ScreensTest {
         prepare(region = true)
         var heard: ((ByteArray) -> Unit)? = null
         app.radio = { object : Radio {
-            override fun start(tag: ByteArray, heard2: (ByteArray) -> Unit): String? { heard = heard2; return null }
+            override fun start(tags: List<ByteArray>, heard2: (ByteArray) -> Unit): String? { heard = heard2; return null }
             override fun say(next: ByteArray, all: List<ByteArray>) {}
             override val ready get() = heard != null
             override fun stop() { heard = null }
@@ -744,8 +744,9 @@ class ScreensTest {
             app.hub.finish(); wait("routes") { shows("Routes") }
             // The one who invites.
             press("Start hike"); wait("the start again") { shows("Demo walk") }
-            wait("still the same group") { shows("Start and join") }
+            wait("the group of the last hike is over") { !shows("Start and join") }
             scenario.close(); start(dark)
+            assertTrue(!shows("Start and join"))
             wait("the start is still open, or the routes") { shows("Demo walk") || shows("Routes") }
             if (!shows("Demo walk")) { press("Start hike"); wait("the start") { shows("Demo walk") } }
             if (!shows("Start and invite")) { flip("Hike together"); wait("invite") { shows("Start and invite") } }

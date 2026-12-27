@@ -40,15 +40,18 @@ class MainModel(application: Application, private val state: SavedStateHandle) :
 
     /** The code of the invitation is on the screen. */
     var inviting by mutableStateOf(false)
-    /** The route of an invitation and the secret of its group. */
-    var invited by mutableStateOf<Pair<Int, ByteArray>?>(null); private set
+    /** The route of an invitation and the secret of its group. For one start only: a later hike on the route must not find the old group. */
+    var invited by mutableStateOf(state.get<ByteArray>("group")?.let { (state.get<Int>("starting") ?: 0) to it }); private set
     /** The route whose hike is about to start. */
     var starting by mutableStateOf(state.get<Int>("starting")); private set
     private var secret: ByteArray?
         get() = state["secret"]
         set(value) { state["secret"] = value }
 
-    fun ask(number: Int?) { starting = number; state["starting"] = number }
+    fun ask(number: Int?, group: ByteArray? = null) {
+        starting = number; state["starting"] = number
+        invited = if (number != null && group != null) number to group else null; state["group"] = invited?.second
+    }
 
     /** From a link or a message. A route that is here already needs no second look. */
     fun join(invite: Invite) {
@@ -58,7 +61,7 @@ class MainModel(application: Application, private val state: SavedStateHandle) :
                 write(File(File(app.filesDir, "draft"), "route.gpx"), gpx)
                 app.routes.same(GpxReader.read(gpx.inputStream())).firstOrNull()
             }
-            if (known != null) { invited = known.number to invite.key; return@launch ask(known.number) }
+            if (known != null) return@launch ask(known.number, invite.key)
             closeEditor()
             state["number"] = 0
             secret = invite.key
@@ -68,7 +71,7 @@ class MainModel(application: Application, private val state: SavedStateHandle) :
     }
 
     /** The route of the invitation is kept now. */
-    fun joined(number: Int) { secret?.let { invited = number to it }; secret = null; ask(number) }
+    fun joined(number: Int) { val group = secret; secret = null; ask(number, group) }
 
     init {
         if (Screen.NEW in stack || Screen.JOIN in stack) {
@@ -84,6 +87,7 @@ class MainModel(application: Application, private val state: SavedStateHandle) :
 
     fun back() {
         if (stack.last() == Screen.NEW || stack.last() == Screen.JOIN) closeEditor()
+        secret = null
         show(stack.dropLast(1).ifEmpty { listOf(Screen.ROUTES) })
     }
 

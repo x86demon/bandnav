@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun invitation(text: String) {
-        val invite = Invites.read(text) ?: return say("There is no complete invitation here. Ask your friend for the link or the code again.")
+        val invite = Invites.read(text) ?: return say("This invitation is not complete, or made with an older BandNav. Update BandNav on both phones and ask your friend for a new one.")
         if (model.app.hub.state.value.walk != null) return say("End the hike first, then open the invitation again.")
         model.join(invite)
     }
@@ -166,7 +166,7 @@ class MainActivity : ComponentActivity() {
         fun allowed(name: String) = checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
         fun setOut(s: Setout) {
             app.hub.start(s.route.number, s.broadcast, s.demo, s.together)
-            model.inviting = s.together != null && model.invited?.first != s.route.number
+            model.inviting = s.together != null && !s.joining
             val withBand = usable && allowed(Manifest.permission.BLUETOOTH_CONNECT)
             if (withBand) {
                 val made = s.route.look.device

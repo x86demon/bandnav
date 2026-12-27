@@ -38,7 +38,7 @@ class BleRadio(private val context: Context) : Radio {
 
     override val ready get() = scan != null && adapter?.isEnabled == true
 
-    override fun start(tag: ByteArray, heard: (ByteArray) -> Unit): String? {
+    override fun start(tags: List<ByteArray>, heard: (ByteArray) -> Unit): String? {
         stop()
         val adapter = adapter ?: return "This phone has no Bluetooth."
         if (PERMISSIONS.any { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) return BandHub.NO_PERMISSION
@@ -57,11 +57,12 @@ class BleRadio(private val context: Context) : Radio {
         }
         try {
             // Without a filter Android stops the scan while the screen is off.
-            val filter = ScanFilter.Builder().setManufacturerData(COMPANY, tag, ByteArray(tag.size) { -1 }).build()
+            val filters = tags.map { tag -> ScanFilter.Builder().setManufacturerData(COMPANY, tag, ByteArray(tag.size) { -1 }).build() }
             val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).apply { if (long) setLegacy(false).setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED) }.build()
-            scanner.startScan(listOf(filter), settings, callback)
+            scanner.startScan(filters, settings, callback)
             scan = callback
-            val first = data(tag)
+            near.data = null; far.data = null
+            val first = data(tags[0])
             fun parameters() = AdvertisingSetParameters.Builder().setConnectable(false).setScannable(false).setInterval(AdvertisingSetParameters.INTERVAL_MEDIUM).setTxPowerLevel(AdvertisingSetParameters.TX_POWER_HIGH)
             advertiser.startAdvertisingSet(parameters().setLegacyMode(true).build(), first, null, null, null, near)
             if (long) try {

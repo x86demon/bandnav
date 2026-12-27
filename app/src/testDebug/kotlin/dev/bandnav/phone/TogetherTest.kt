@@ -34,7 +34,9 @@ class TogetherTest {
     private val phones = ArrayList<Phone>()
 
     private inner class Phone(val name: String, id: Int, key: ByteArray = this@TogetherTest.key, val long: Boolean = false) : Radio {
-        var tag = ByteArray(0)
+        var tags = emptyList<ByteArray>()
+        var starts = 0
+        val sent = ArrayList<ByteArray>()
         var heard: ((ByteArray) -> Unit)? = null
         var trouble: String? = null
         var friends = emptyList<Friend>()
@@ -43,12 +45,12 @@ class TogetherTest {
         val follower = Follower(face)
         val team = Team(this, Together(key, name), first, face, id, { clock }, { clock - 1_700_000_000_000L }) { f, p -> friends = f; problem = p }.also { phones += this }
         override val ready get() = heard != null
-        override fun start(tag: ByteArray, heard: (ByteArray) -> Unit): String? { if (trouble == null) { this.tag = tag; this.heard = heard }; return trouble }
+        override fun start(tags: List<ByteArray>, heard: (ByteArray) -> Unit): String? { starts++; if (trouble == null) { this.tags = tags; this.heard = heard }; return trouble }
         override fun say(next: ByteArray, all: List<ByteArray>) {
-            said++
+            said++; sent += next
             assertEquals(27, next.size)
             assertTrue(all.size <= 7)
-            for (p in phones) if (p !== this && hears(this, p) && p.tag.contentEquals(next.copyOf(2))) p.heard?.invoke(if (long && p.long) all.fold(ByteArray(0)) { a, b -> a + b } else next)
+            for (p in phones) if (p !== this && hears(this, p) && p.tags.any { it.contentEquals(next.copyOf(2)) }) p.heard?.invoke(if (long && p.long) all.fold(ByteArray(0)) { a, b -> a + b } else next)
         }
         override fun stop() { heard = null }
         fun at(s: Double) { val (lat, lon) = face.pointAt(s); team.at(lat, lon, follower.next(lat, lon)) }
@@ -72,7 +74,7 @@ class TogetherTest {
         assertEquals(2, passed(a.friends, 200)); assertEquals(1, passed(a.friends, 300))
         // Out of reach, and back.
         hears = { _, _ -> false }
-        wait(130)
+        wait(190)
         val now = clock - 1_700_000_000_000L
         assertTrue(a.sees("Marek")!!.silent(now))
         assertEquals(m.sees("Anna")!!.along!!, 420.0, 5.0)
@@ -96,10 +98,55 @@ class TogetherTest {
             val seen = row[0].sees("Dan")!!
             assertFalse(seen.silent(clock - 1_700_000_000_000L))
             hears = { from, to -> Math.abs(row.indexOf(from) - row.indexOf(to)) == 1 && from.name != "Dan" }
-            wait(300)
+            wait(500)
             assertTrue(row[0].sees("Dan")!!.silent(clock - 1_700_000_000_000L))
             assertTrue(row[2].sees("Dan")!!.silent(clock - 1_700_000_000_000L))
         }
+    }
+
+    @Test fun aLongLine() {
+        for (long in listOf(false, true)) {
+            phones.clear()
+            val row = (1..8).map { Phone("P$it", it, long = long) }
+            hears = { from, to -> Math.abs(row.indexOf(from) - row.indexOf(to)) == 1 }
+            for (i in 0..180) { row.forEachIndexed { k, p -> p.at(1000.0 + 5 * i - 60 * k) }; wait(5) }
+            val ages = row[0].friends.sortedBy { it.id }.map { (clock - 1_700_000_000_000L - it.at) / 1000 }
+            println("long $long: seconds old, near to far: $ages")
+            for (p in row) assertEquals("${p.name} $long", 7, p.friends.count { it.along != null && it.name != null })
+        }
+    }
+
+    @Test fun anOldPlaceStaysOld() {
+        val a = Phone("Anna", 1)
+        val b = Phone("Bea", 2)
+        val c = Phone("Cyril", 3)
+        fun now() = clock - 1_700_000_000_000L
+        // Cyril is out of reach of Anna, and stops. Bea comes to Anna later.
+        hears = { from, to -> setOf(from, to) == setOf(b, c) }
+        c.at(500.0); b.at(480.0); wait(60)
+        hears = { _, _ -> false }
+        wait(100)
+        hears = { from, to -> setOf(from, to) == setOf(a, b) }
+        b.at(490.0); wait(60)
+        val age = now() - a.friends.single { it.id == 3 }.at
+        assertTrue("the place is from the time when Cyril was there: $age", age in 200_000..225_000)
+        assertTrue(a.friends.single { it.id == 3 }.silent(now()))
+        assertFalse(a.sees("Bea")!!.silent(now()))
+        // Recorded and sent again by somebody else half an hour later.
+        val tape = c.sent.toList()
+        phones.remove(b); phones.remove(c)
+        val seen = a.friends.single { it.id == 3 }.at
+        wait(1800)
+        for (m in tape) a.heard!!(m)
+        assertEquals(seen, a.friends.single { it.id == 3 }.at)
+    }
+
+    @Test fun newMarksEveryQuarter() {
+        val a = Phone("Anna", 1)
+        val b = Phone("Bea", 2)
+        for (i in 0..720) { a.at(100.0 + i); b.at(50.0 + i); wait(5); if (i > 20) assertFalse("$i", a.sees("Bea")!!.silent(clock - 1_700_000_000_000L)) }
+        assertTrue("${a.starts}", a.starts in 4..6)
+        assertTrue(a.sent.map { it.copyOf(2).toList() }.toSet().size in 4..6)
     }
 
     @Test fun bluetoothComesLater() {
@@ -131,15 +178,15 @@ class TogetherTest {
     @Test fun theRealRadioTellsWhatIsMissing() {
         val app = ApplicationProvider.getApplicationContext<BandNavApp>()
         val radio = BleRadio(app)
-        assertEquals(BandHub.NO_PERMISSION, radio.start(ByteArray(2)) {})
+        assertEquals(BandHub.NO_PERMISSION, radio.start(listOf(ByteArray(2))) {})
         assertFalse(radio.ready)
         shadowOf(app).grantPermissions(*BleRadio.PERMISSIONS.toTypedArray(), Manifest.permission.BLUETOOTH_CONNECT)
         val adapter = app.getSystemService(BluetoothManager::class.java).adapter
         shadowOf(adapter).setEnabled(false)
-        assertTrue(radio.start(ByteArray(2)) {}!!.startsWith("Bluetooth is off"))
+        assertTrue(radio.start(listOf(ByteArray(2))) {}!!.startsWith("Bluetooth is off"))
         shadowOf(adapter).setEnabled(true)
         val company = Company(key, first.first, first.second)
-        assertNull(radio.start(company.tag) {})
+        assertNull(radio.start(company.tags(5)) {})
         assertTrue(radio.ready)
         val message = company.place(1, 5, Shared(50.0, 15.0, 0.1, false, false))
         radio.say(message, listOf(message, message))

@@ -88,8 +88,8 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-/** What a hike starts with. */
-class Setout(val route: Saved, val broadcast: Boolean, val demo: Boolean, val together: Together? = null)
+/** What a hike starts with. joining: the group is that of a friend. */
+class Setout(val route: Saved, val broadcast: Boolean, val demo: Boolean, val together: Together? = null, val joining: Boolean = false)
 
 class HikeActions(
     val watch: (Boolean) -> Unit, val broadcast: (Boolean) -> Unit, val connect: (Band?) -> Unit, val end: () -> Unit,
@@ -110,7 +110,7 @@ fun StartSheet(route: Saved, settings: Settings, usable: Boolean, invited: ByteA
         if (invited == null) settings.together = together
         if (together) settings.myName = name.trim()
         val key = invited ?: ByteArray(Invites.KEY_BYTES).also(SecureRandom()::nextBytes)
-        start(Setout(route, usable && broadcast, demo, if (together) Together(key, name.trim()) else null))
+        start(Setout(route, usable && broadcast, demo, if (together) Together(key, name.trim()) else null, joining = invited != null))
     }
     ChoiceSheet("Start hike", close, button = "Close") {
         Column(Modifier.padding(horizontal = 22.dp), Arrangement.spacedBy(14.dp)) {

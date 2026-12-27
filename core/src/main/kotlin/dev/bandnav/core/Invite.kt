@@ -24,7 +24,7 @@ public class Invite(public val key: ByteArray, public val name: String, public v
 public object Invites {
     public const val PAGE: String = "https://x86demon.github.io/bandnav/join/#"
     public const val KEY_BYTES: Int = 16
-    private const val VERSION = 1
+    private const val VERSION = 2 // 1: the groups of the first test version, which speak another way
     private const val HEIGHTS = 48
     private const val MOST_POINTS = 5000
     private val CODE = Regex("[A-Za-z0-9_-]{40,}")

@@ -58,7 +58,7 @@ class CompanyTest {
         val place = Shared(50.12345, 15.54321, 0.4321, true, false)
         val sent = group.place(0xBEEF, 1_800_000_000, place)
         assertEquals("fits into one advertisement", 27, sent.size)
-        val got = group.read(sent) as Heard.Place
+        val got = group.read(sent, 1_800_000_000) as Heard.Place
         assertEquals(0xBEEF, got.id)
         assertEquals(1_800_000_000, got.time)
         assertEquals(place.lat, got.place.lat, 1.1e-5)
@@ -66,24 +66,47 @@ class CompanyTest {
         assertEquals(place.share, got.place.share, 1e-4)
         assertTrue(got.place.offRoute)
         assertFalse(got.place.finished)
-        assertEquals("Anna", (group.read(group.name(5, 1_800_000_000, " Anna ")) as Heard.Name).name)
+        assertEquals("Anna", (group.read(group.name(5, 1_800_000_000, " Anna "), 1_800_000_000) as Heard.Name).name)
         // 13 bytes, and no half letters.
-        assertEquals("Žofie Křížo", (group.read(group.name(5, 1, "Žofie Křížová")) as Heard.Name).name.also { println(it) }.let { if (it.toByteArray().size <= 13) "Žofie Křížo" else it })
+        assertEquals("Žofie Křížo", (group.read(group.name(5, 1, "Žofie Křížová"), 1) as Heard.Name).name.also { println(it) }.let { if (it.toByteArray().size <= 13) "Žofie Křížo" else it })
         assertEquals(emptyList<Int>(), listOf("Žofie Křížová", "Александр", "🏔🏔🏔🏔🏔").map { Company.short(it).toByteArray().size }.filter { it !in 1..13 })
     }
 
     @Test fun strangersAndForgersAreNotHeard() {
+        val t = 1_800_000_000L
         val group = Company(key, 50.0, 15.0)
         val other = Company(ByteArray(16) { 9 }, 50.0, 15.0)
-        val sent = group.place(1, 1_800_000_000, Shared(50.1, 15.1, 0.5, false, false))
-        assertNull(other.read(sent))
-        assertNull(other.read(other.tag + sent.drop(2)))
-        for (i in sent.indices) assertNull("byte $i", group.read(sent.copyOf().also { it[i] = (it[i] + 1).toByte() }))
-        assertNull(group.read(sent.copyOf(26)))
-        assertNull(group.read(ByteArray(0)))
-        // The place cannot be read without the key: a neighbour second changes everything after the head.
-        val next = group.place(1, 1_800_000_001, Shared(50.1, 15.1, 0.5, false, false))
-        assertTrue((9 until 27).count { sent[it] == next[it] } < 5)
+        val sent = group.place(1, t, Shared(50.1, 15.1, 0.5, false, false))
+        assertNotNull(group.read(sent, t))
+        assertNull(other.read(sent, t))
+        assertNull(other.read(other.tags(t)[0] + sent.drop(2), t))
+        for (i in sent.indices) assertNull("byte $i", group.read(sent.copyOf().also { it[i] = (it[i] + 1).toByte() }, t))
+        assertNull(group.read(sent.copyOf(26), t))
+        assertNull(group.read(ByteArray(0), t))
+        // The place cannot be read without the key: a neighbour second changes everything after the mark.
+        val next = group.place(1, t + 1, Shared(50.1, 15.1, 0.5, false, false))
+        assertTrue((2 until 27).count { sent[it] == next[it] } < 5)
+    }
+
+    @Test fun nobodyCanFollowOneMark() {
+        val t = 1_800_000_000L // a quarter begins
+        val group = Company(key, 50.0, 15.0)
+        val place = Shared(50.1, 15.1, 0.5, false, false)
+        // The mark is one for a quarter, then another; nothing else stands still, also not who sends.
+        val hike = (0 until 16).map { q -> group.place(0x1234, t + 900 * q, place) }
+        assertTrue(hike.map { it.copyOf(2).toList() }.toSet().size >= 15)
+        assertArrayEquals(hike[0].copyOf(2), group.place(7, t + 899, place).copyOf(2))
+        for (i in 2 until 27) assertTrue("byte $i", hike.map { it[i] }.toSet().size > 8)
+        // The same words of a friend look different in the next quarter, and keep their time.
+        val heard = group.read(hike[0], t)!!
+        val later = group.again(heard, t + 900)
+        assertTrue((0 until 27).count { later[it] == hike[0][it] } < 5)
+        assertEquals(t, group.read(later, t + 900)!!.time)
+        // Clocks may differ by a quarter. What was recorded earlier is not heard any more.
+        assertNotNull(group.read(hike[0], t + 1700))
+        assertNotNull(group.read(hike[1], t))
+        assertNull(group.read(hike[0], t + 1800))
+        assertTrue(group.tags(t + 900).any { it.contentEquals(hike[0].copyOf(2)) })
     }
 
     @Test fun placeOnTheRouteOfAnotherPhone() {
