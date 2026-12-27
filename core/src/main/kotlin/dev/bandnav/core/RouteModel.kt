@@ -38,8 +38,8 @@ public class TileGrid(
     }
 }
 
-/** The picture of the whole route. */
-public data class Overview(val left: Double, val top: Double, val mpp: Double) {
+/** The picture of the whole route: its left top corner in metres, metres in a pixel, and its size in pixels. */
+public data class Overview(val left: Double, val top: Double, val mpp: Double, val w: Int = W, val h: Int = H) {
     public companion object {
         public const val W: Int = 336
         public const val H: Int = 372
@@ -67,6 +67,8 @@ public class RouteModel internal constructor(
     public val turned: Map<Int, List<Int>>,
     /** Without gaps from start to finish, or empty when no part of the route is on a street with a name. */
     public val streets: List<Street> = emptyList(),
+    /** Its screen decides how much map is needed around the route. */
+    public val device: Device = Device.BAND_9_PRO,
 ) {
     /** The content of streets.lua, or null. */
     public fun streetsLua(): String? = StreetFinder.toLua(streets)

@@ -46,6 +46,27 @@ object Reference {
     private fun JsonArray.doubles(i: Int) = DoubleArray(size) { this[it].jsonArray[i].jsonPrimitive.double }
 }
 
+object JavaPen : Pen {
+    private fun font(size: Int): java.awt.Font {
+        val noto = File("/usr/share/fonts/noto/NotoSans-Regular.ttf")
+        return if (noto.exists()) java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, noto).deriveFont(size.toFloat()) else java.awt.Font(java.awt.Font.SANS_SERIF, 0, size)
+    }
+    private val fonts = HashMap<Int, java.awt.Font>()
+    override fun read(png: ByteArray): Picture = javax.imageio.ImageIO.read(png.inputStream()).let { Picture(it.width, it.height, it.getRGB(0, 0, it.width, it.height, null, 0, it.width)) }
+    override fun width(text: String, size: Int): Float =
+        fonts.getOrPut(size) { font(size) }.getStringBounds(text, java.awt.font.FontRenderContext(null, true, true)).width.toFloat()
+    override fun write(text: String, size: Int, colour: Int, w: Int, h: Int, base: Int): Picture {
+        val image = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
+        val g = image.createGraphics()
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        g.font = fonts.getOrPut(size) { font(size) }
+        g.color = Color(colour)
+        g.drawString(text, 1f, base.toFloat())
+        g.dispose()
+        return Picture(w, h, image.getRGB(0, 0, w, h, null, 0, w))
+    }
+}
+
 object Java2D : Rasteriser {
     override fun draw(d: Drawing, x: Int, y: Int, w: Int, h: Int): IntArray {
         val image = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
@@ -91,7 +112,7 @@ fun unpack(file: ByteArray): Face {
     }
     fun text(at: Int) = String(file, at, (at until at + 64).first { file[it] == 0.toByte() } - at)
     val start = b.getInt(0x20)
-    val preview = ByteBuffer.allocate(230 * 328 * 4)
+    val preview = ByteBuffer.allocate(b.getShort(start + 4) * b.getShort(start + 6) * 4)
     var p = start + 20
     while (p < start + 12 + b.getInt(start + 8)) {
         val n = file[p].toInt() and 0xFF
@@ -127,5 +148,5 @@ fun run(dir: File, vararg command: String): String {
 
 fun assets(): FaceAssets {
     fun files(dir: String) = File(Reference.hike, dir).listFiles()!!.filter { it.isFile }.associate { it.name to it.readBytes() }
-    return FaceAssets(files("src"), mapOf(Base.DARK to files("icons/dark"), Base.LIGHT to files("icons/light")))
+    return FaceAssets(files("src"), mapOf(Base.DARK to files("icons/dark"), Base.LIGHT to files("icons/light")), files("src/compact"), files("src/letters"))
 }

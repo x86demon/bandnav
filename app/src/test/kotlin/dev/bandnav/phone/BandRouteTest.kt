@@ -39,11 +39,13 @@ class BandRouteTest {
         try {
             File(dir, "trailmap.lua").writeText(TrailmapLua.write(Hike.route))
             // A place that is passed, one only on the map and one that is told but not in the list.
+            val streets = Hike.route.turns.mapIndexed { i, t -> Street(if (i % 4 == 3) null else "Street $i", t.at.toInt() + i % 3 * 20 - 20, Hike.route.metres) }
             val marks = listOf(Mark(Mark.Kind.HUT, Pos(0.0, 0.0)), Mark(Mark.Kind.FOOD, Pos(1.0, 2.0), "Inn", Pos(1.0, 2.0), listOf(503, 2207), true), Mark(Mark.Kind.SHOP, Pos(1.0, 2.0), "Shop", Pos(1.0, 2.0), listOf(611), false))
             File(dir, "marks.lua").writeText(Marks.toLua(marks)!!)
             File(dir, "ask.lua").writeText("""
                 package.path = "${Hike.root}/src/?.lua;$dir/?.lua"
                 local trail, ahead, trip, map = require("trail"), require("ahead"), require("trip"), require("trailmap")
+                local streets = { ${streets.joinToString { "{ ${it.from}, \"${it.name.orEmpty()}\" }" }} }
                 local points = ahead.points(map, ahead.legs(map), map.points, require("marks"))
                 for s = 0, map.total, 20 do
                   -- locate without the search: the place is known
@@ -62,6 +64,8 @@ class BandRouteTest {
                   for _, p in ipairs(ahead.list(map, points, r, 4)) do line[#line + 1] = p.kind .. " " .. trail.metres(math.max(0, p.at - s)) end
                   local p = ahead.place(points, s)
                   line[#line + 1] = p and trip.cut(p.name or p.kind, 24, 240 - trip.width(trail.metres(p.at - s), 24)) or "none"
+                  local a = ahead.after(map, streets, s + dist, change)
+                  line[#line + 1] = a and table.concat({ a.colour, a.street or "-", trail.metres(a.metres), a.action, a.next_colour or "-", a.next_street or "-" }, " ") or "end"
                   local n = ahead.near(require("marks"), s)
                   line[#line + 1] = n and n[4] or "-"
                   print(table.concat(line, "|"))
@@ -71,7 +75,7 @@ class BandRouteTest {
             val expected = process.inputStream.bufferedReader().readLines()
             assertEquals(expected.joinToString("\n"), 0, process.waitFor())
 
-            val band = BandRoute(Hike.route)
+            val band = BandRoute(Hike.route, streets = streets)
             band.marks = marks
             val total = Hike.route.metres
             val actual = (0..total step 20).map { s ->
@@ -80,7 +84,8 @@ class BandRouteTest {
                 val h = band.heights(along)!!
                 (listOf(s, band.here(along).trail.key, m.action, BandRoute.metres(m.metres), m.change?.key ?: "-", h.now, h.up, band.seconds(0.0, along), band.seconds(along, total.toDouble())) +
                     band.ahead(along, 4).map { it.kind.name.lowercase() + " " + BandRoute.metres(maxOf(0.0, it.at - along)) } +
-                    (band.place(along)?.let { p -> BandText.cut(p.name ?: p.kind.name.lowercase(), 24, 240 - BandText.width(BandRoute.metres(p.at - along), 24)) } ?: "none") + (band.near(along)?.name ?: "-")).joinToString("|")
+                    (band.place(along)?.let { p -> BandText.cut(p.name ?: p.kind.name.lowercase(), 24, 240 - BandText.width(BandRoute.metres(p.at - along), 24)) } ?: "none") +
+                    (band.after(along + m.metres, m.change)?.let { "${it.trail.key} ${it.street ?: "-"} ${BandRoute.metres(it.metres)} ${it.action} ${it.nextTrail?.key ?: "-"} ${it.nextStreet ?: "-"}" } ?: "end") + (band.near(along)?.name ?: "-")).joinToString("|")
             }
             assertTrue(expected.size > 300 && expected.any { it.endsWith("|Inn") } && expected.any { it.endsWith("|Shop") } && expected.any { "pick" in it })
             assertEquals(expected.joinToString("\n"), actual.joinToString("\n"))

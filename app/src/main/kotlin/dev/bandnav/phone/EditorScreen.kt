@@ -77,11 +77,11 @@ import dev.bandnav.core.Scheme
 import dev.bandnav.core.Schemes
 import dev.bandnav.core.Trail
 
-private enum class Choices { LOOK, MAP, SCREENS, START, MARKS }
+private enum class Choices { LOOK, MAP, SCREENS, START, MARKS, DEVICE }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun EditorScreen(editor: Editor, jobs: Map<String, Job>, regions: Regions, busy: Boolean, back: () -> Unit, pick: () -> Unit, send: () -> Unit, keep: () -> Unit) {
+fun EditorScreen(editor: Editor, jobs: Map<String, Job>, regions: Regions, busy: Boolean, link: BandState?, back: () -> Unit, pick: () -> Unit, send: () -> Unit, keep: () -> Unit) {
     val h = hues
     var sheet by rememberSaveable { mutableStateOf(false) }
     var asked by rememberSaveable { mutableStateOf(false) }
@@ -92,7 +92,7 @@ fun EditorScreen(editor: Editor, jobs: Map<String, Job>, regions: Regions, busy:
     var leaving by rememberSaveable { mutableStateOf(false) }
     val leave = { if (busy) Unit else if (editor.unsaved) leaving = true else back() }
     BackHandler(busy || eating || editor.unsaved) { if (eating) eating = false else leave() }
-    fun save() { if (!busy) { saving = true; keep() } }
+    fun save() { if (editor.reason == null) open = Choices.DEVICE else if (!busy) { saving = true; keep() } }
     if (eating) return EatScreen(editor.foods, editor.name.ifBlank { "Hike" }, editor.look, {
         if (editor.withoutShops.isNotEmpty()) OldMaps(editor.withoutShops, "Places to eat need a new map", jobs, regions)
     }, editor::choose) { eating = false }
@@ -101,6 +101,8 @@ fun EditorScreen(editor: Editor, jobs: Map<String, Job>, regions: Regions, busy:
     LaunchedEffect(missing != null, editor.painter != null) {
         if (missing != null && editor.painter != null && !asked && running.isEmpty()) { asked = true; sheet = true }
     }
+    // Nothing says which device it is for.
+    LaunchedEffect(editor.reason, editor.band != null) { if (editor.reason == null && editor.band != null) open = Choices.DEVICE }
     val scroll = rememberScrollState()
     // The band has to be in view while something is chosen for it.
     LaunchedEffect(open) { if (open != null) scroll.animateScrollTo(0) }
@@ -117,6 +119,7 @@ fun EditorScreen(editor: Editor, jobs: Map<String, Job>, regions: Regions, busy:
             val pager = rememberPagerState { editor.look.pages().size }
             val parts = remember(band) { band.route.sections.map { Part(it.trail, minOf(it.to, band.route.metres) - it.from) } }
             Column(Modifier.weight(1f).verticalScroll(scroll), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (OFFERED.size > 1) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)) { DeviceRow(editor.look.device, chosenLine(editor, link)) { open = Choices.DEVICE } }
                 DrawnBand(editor, pager)
                 PageTabs(pager, editor.look.pages(), Modifier.padding(horizontal = 16.dp).fillMaxWidth())
                 Row(Modifier.padding(start = 6.dp, end = 20.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -135,12 +138,12 @@ fun EditorScreen(editor: Editor, jobs: Map<String, Job>, regions: Regions, busy:
             Column(Modifier.fillMaxWidth().background(h.ground).navigationBarsPadding().padding(16.dp, 8.dp, 16.dp, 12.dp), Arrangement.spacedBy(8.dp)) {
                 if (ready) {
                     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-                        Icon(if (editor.look.forecast) Icons.sunCloud else Icons.info, null, Modifier.size(18.dp), h.muted)
-                        Quiet(if (editor.look.forecast) "The forecast is stored when you send" else "Without a forecast")
+                        Icon(if (editor.look.weather) Icons.sunCloud else if (editor.look.device.gps) Icons.info else Icons.phone, null, Modifier.size(18.dp), h.muted)
+                        Quiet(if (editor.look.weather) "The forecast is stored when you send" else if (editor.look.device.gps) "Without a forecast" else "Keep the phone with you on the hike")
                     }
                     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(3.dp)) {
-                        MainButton(sendTo(editor.direct), Icons.band, Modifier.weight(1f), enabled = !editor.tooLarge, split = true) { if (!busy) { saving = false; send() } }
-                        SideButton("Save", enabled = !busy && !editor.tooLarge) { save() }
+                        MainButton(sendTo(editor.direct, editor.look.device), Icons.band, Modifier.weight(1f), enabled = !editor.tooLarge && !editor.changing, split = true) { if (editor.reason == null) open = Choices.DEVICE else if (!busy) { saving = false; send() } }
+                        SideButton("Save", enabled = !busy && !editor.tooLarge && !editor.changing) { save() }
                     }
                 } else if (running.any { it.active }) MainButton("Waiting for the map", null, Modifier.fillMaxWidth(), enabled = false) {}
                 else if (missing != null) MainButton("Get the map", Icons.download, Modifier.fillMaxWidth()) { sheet = true }
@@ -177,8 +180,67 @@ fun EditorScreen(editor: Editor, jobs: Map<String, Job>, regions: Regions, busy:
             if (editor.withoutShops.isNotEmpty()) OldMaps(editor.withoutShops, "Shops need a new map", jobs, regions)
         }
         Choices.START -> ChoiceSheet("When the watchface starts", close, low = true) { StartChoices(editor.look, editor.service, editor::choose) }
+        Choices.DEVICE -> DeviceSheet(editor.look.device.takeIf { editor.reason != null }, link, close) { editor.choose(it); close() }
         null -> {}
     }
+}
+
+private fun chosenLine(editor: Editor, link: BandState?): String {
+    val on = link?.connection == Connection.ON && link.facts?.let { Band(it.name, it.address).device } == editor.look.device
+    return when (editor.reason) {
+        Reason.CONNECTED -> if (on) "Connected, chosen for you" else "Chosen for you"
+        Reason.CHOSEN -> if (on) "Connected" else "Chosen by you"
+        Reason.ONLY -> "Paired with this phone"
+        null -> "Choose your device"
+    }
+}
+
+/** The route of an invitation: only what somebody without a band needs. */
+@Composable
+fun JoinScreen(editor: Editor, jobs: Map<String, Job>, regions: Regions, busy: Boolean, back: () -> Unit, join: () -> Unit) {
+    val h = hues
+    var sheet by rememberSaveable { mutableStateOf(false) }
+    val missing = editor.missing
+    val running = missing?.regions?.mapNotNull { jobs[it.id] }.orEmpty()
+    BackHandler(busy) {}
+    Box(Modifier.fillMaxSize().background(h.ground)) {
+        Column(Modifier.fillMaxSize()) {
+            TopBar("Hike together", back)
+            val band = editor.band
+            if (editor.failure != null) { Note(Icons.warning, editor.failure!!, h.alert, Modifier.padding(24.dp)); return@Column }
+            if (band == null) { Reading(); return@Column }
+            val parts = remember(band) { band.route.sections.map { Part(it.trail, minOf(it.to, band.route.metres) - it.from) } }
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp, 8.dp), Arrangement.spacedBy(16.dp)) {
+                Card {
+                    Text("You are invited to", color = h.muted)
+                    Text(editor.name.ifBlank { "Hike" }, style = Type.title)
+                    FlowRowOfFacts(band.route, editor.kmh)
+                    RouteBar(parts, Modifier.padding(top = 14.dp))
+                }
+                if (!editor.hasMap && !editor.withoutMap) MapNeeded(editor, running, regions, { sheet = true }, Modifier)
+                editor.buildProblem?.let { Note(Icons.warning, it, h.alert, Modifier.padding(horizontal = 6.dp)) }
+                Note(Icons.people, "On the way you see the others on the map, and they see you, by Bluetooth. You need no band.", modifier = Modifier.padding(horizontal = 6.dp))
+            }
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp, 8.dp, 16.dp, 12.dp)) {
+                if (editor.hasMap || editor.withoutMap) MainButton("Join", Icons.people, Modifier.fillMaxWidth(), enabled = !busy && editor.buildProblem == null, action = join)
+                else if (running.any { it.active }) MainButton("Waiting for the map", null, Modifier.fillMaxWidth(), enabled = false) {}
+                else if (missing != null) MainButton("Get the map", Icons.download, Modifier.fillMaxWidth()) { sheet = true }
+                else MainButton("Try again", Icons.refresh, Modifier.fillMaxWidth(), action = editor::retryMap)
+            }
+        }
+        AnimatedVisibility(busy, enter = fadeIn(tween(200, delayMillis = 200)), exit = fadeOut(tween(100))) { SendingScreen(editor, saving = true, "Preparing the route") }
+    }
+    if (sheet && missing != null) MapSheet(missing.regions, missing, regions, { sheet = false }, editor::findSizes, { mobile -> sheet = false; editor.download(mobile) }) {
+        QuietButton("Go on without it", modifier = Modifier.fillMaxWidth()) { sheet = false; editor.goWithoutMap() }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FlowRowOfFacts(route: RouteModel, kmh: Double) = FlowRow(Modifier.padding(top = 10.dp), Arrangement.spacedBy(26.dp), Arrangement.spacedBy(6.dp)) {
+    Figure(kilometres(route.metres), "km")
+    route.climb?.let { Figure("$it", "m up") }
+    Figure(walkingTime(route.plannedSeconds(kmh)), "walking")
 }
 
 /** What is chosen now; a tap opens the choices. */
@@ -196,7 +258,8 @@ private fun Tiles(editor: Editor, eat: () -> Unit, open: (Choices) -> Unit) = Co
     }
     Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(8.dp)) {
         Tile(Icons.phone, "Screens", look.screensText(), look.pages().joinToString { it.title }, Modifier.weight(1f)) { open(Choices.SCREENS) }
-        Tile(Icons.target, "On start", if (look.gps == Gps.ALWAYS) "GPS always on" else "GPS with screen", if (look.vibration) "Vibration on" else "Vibration off", Modifier.weight(1f)) { open(Choices.START) }
+        if (!look.device.gps) Tile(Icons.target, "GPS", "From the phone", if (look.vibrates) "Vibration on" else "Vibration off", Modifier.weight(1f)) { open(Choices.START) }
+        else Tile(Icons.target, "On start", when (look.gps) { Gps.ALWAYS -> "GPS always on"; Gps.SCREEN -> "GPS with screen"; Gps.PHONE -> "GPS of the phone" }, if (look.vibrates) "Vibration on" else "Vibration off", Modifier.weight(1f)) { open(Choices.START) }
     }
 }
 
@@ -225,7 +288,7 @@ private fun Problems(editor: Editor) {
     if (editor.reduced && editor.buildProblem == null) Note(
         Icons.warning, "This route is very long. The watchface has only the map with north up: it does not turn with the route.", hues.alert, side,
     ) else if (editor.zoomedOut && editor.buildProblem == null) Note(
-        Icons.map, "Long route: the map is zoomed out to fit the band." + if (editor.closer) " With one map direction it is closer." else "", hues.tint, side,
+        Icons.map, "Long route: the map is zoomed out to fit the band." + if (editor.closer) " ${if (editor.look.large) "With one map direction" else "With north up"} it is closer." else "", hues.tint, side,
     )
     if (editor.withoutMap && !editor.hasMap) Note(Icons.warning, "A part of the map is missing. There the watchface shows only the line of the route.", hues.alert, side)
 }
@@ -334,27 +397,28 @@ fun NameField(name: String, change: (String) -> Unit) {
     }
 }
 
-/** All colour schemes side by side, each with a picture. */
+/** All colour schemes side by side, each with a picture. first: one more choice before them, which is chosen while chosen is null. */
 @Composable
-fun SchemeRow(chosen: String, choose: (Scheme) -> Unit, picture: @Composable (Scheme) -> Unit) {
-    val state = rememberLazyListState(maxOf(0, Schemes.all.indexOfFirst { it.id == chosen } - 1))
+fun SchemeRow(chosen: String?, choose: (Scheme) -> Unit, first: Triple<String, Scheme, () -> Unit>? = null, picture: @Composable (Scheme) -> Unit) {
+    val state = rememberLazyListState(maxOf(0, Schemes.all.indexOfFirst { it.id == chosen } - (if (first == null) 1 else 0)))
     LazyRow(Modifier, state, PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(Schemes.all, { it.id }) { s ->
-            val on = s.id == chosen
-            val h = hues
-            Column(
-                Modifier.width(106.dp).selectable(on, role = Role.RadioButton) { choose(s) }.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(Modifier.size(98.dp, 126.dp).clip(RoundedCornerShape(22.dp)).background(if (on) h.accent else h.raised).padding(if (on) 4.dp else 1.dp)) {
-                    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(if (on) 18.dp else 21.dp)).background(h.sunk)) {
-                        picture(s)
-                        if (on) Box(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(28.dp).background(h.accent, CircleShape), Alignment.Center) { Icon(Icons.check, null, Modifier.size(19.dp), h.onAccent) }
-                    }
-                }
-                // The long names have to fit under the picture, also with very large text.
-                LimitedText(1.2f) { Text(s.title, Modifier.padding(top = 7.dp), style = Type.label, color = if (on) h.ink else h.muted, textAlign = TextAlign.Center, maxLines = 1, softWrap = false) }
+        if (first != null) item("first") { SchemePicture(first.first, chosen == null, first.third) { picture(first.second) } }
+        items(Schemes.all, { it.id }) { s -> SchemePicture(s.title, s.id == chosen, { choose(s) }) { picture(s) } }
+    }
+}
+
+@Composable
+private fun SchemePicture(title: String, on: Boolean, choose: () -> Unit, picture: @Composable () -> Unit) {
+    val h = hues
+    Column(Modifier.width(106.dp).selectable(on, role = Role.RadioButton, onClick = choose).padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(98.dp, 126.dp).clip(RoundedCornerShape(22.dp)).background(if (on) h.accent else h.raised).padding(if (on) 4.dp else 1.dp)) {
+            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(if (on) 18.dp else 21.dp)).background(h.sunk)) {
+                picture()
+                if (on) Box(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(28.dp).background(h.accent, CircleShape), Alignment.Center) { Icon(Icons.check, null, Modifier.size(19.dp), h.onAccent) }
             }
         }
+        // The long names have to fit under the picture, also with very large text.
+        LimitedText(1.2f) { Text(title, Modifier.padding(top = 7.dp), style = Type.label, color = if (on) h.ink else h.muted, textAlign = TextAlign.Center, maxLines = 1, softWrap = false) }
     }
 }
 

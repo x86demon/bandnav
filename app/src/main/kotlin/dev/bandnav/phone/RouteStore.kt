@@ -1,9 +1,11 @@
 package dev.bandnav.phone
 
+import dev.bandnav.core.Device
 import dev.bandnav.core.FacePacker
 import dev.bandnav.core.Gps
 import dev.bandnav.core.Gpx
 import dev.bandnav.core.Layers
+import dev.bandnav.core.Layout
 import dev.bandnav.core.MapChoice
 import dev.bandnav.core.RouteModel
 import dev.bandnav.core.Scheme
@@ -27,21 +29,39 @@ import kotlin.math.roundToInt
 /** The choices for one route: how the map looks, and what the watchface does on the band. */
 @Serializable data class Look(
     val scheme: String = "dark", val streams: Boolean = true, val otherTrails: Boolean = false, val forest: Boolean = false, val buildings: Boolean = false,
-    val map: MapChoice = MapChoice.BOTH, val overview: Boolean = true, val ahead: Boolean = true, val trip: Boolean = true, val settings: Boolean = true,
+    val map: MapChoice = MapChoice.BOTH, val overview: Boolean = true, val turn: Boolean = true, val ahead: Boolean = true, val trip: Boolean = true, val settings: Boolean = true,
     val gps: Gps = Gps.ALWAYS, val vibration: Boolean = true, val forecast: Boolean = true,
     /** False in routes made before version 0.9 without places on the map. */
     val places: Boolean = true,
     /** Kinds of places on the map, names that come first, and the places to eat chosen for this route. */
     val sights: Set<Sight> = Sight.usual, val favourites: List<String> = emptyList(), val picked: Set<Long> = emptySet(),
+    /** Routes made before other devices were possible are for this one. */
+    val device: Device = Device.BAND_9_PRO,
+    /** The switch for devices where nobody has tried it: off until the user wants it. The other one keeps its answer. */
+    val buzzUntested: Boolean = false,
 ) {
     val layers get() = Layers(streams, otherTrails, forest, buildings)
     val shown get() = if (places) sights else emptySet()
     val wish get() = Wish(shown, favourites, picked)
-    val setup get() = Setup(gps, vibration, Screens(overview, ahead, trip, settings))
+    /** Has the settings screen, the weather and both map directions. */
+    val large get() = device.layout == Layout.LARGE
+    /** Where the place comes from on this device. */
+    val source get() = if (device.gps) gps else Gps.PHONE
+    val weather get() = forecast && large
+    val setup get() = Setup(source, vibrates, Screens(overview, turn, ahead, trip, settings && large))
+
+    val vibrates get() = if (device.tested) vibration else buzzUntested
+    fun vibrating(on: Boolean) = if (device.tested) copy(vibration = on) else copy(buzzUntested = on)
+
+    /** The same choices for another device. */
+    fun on(next: Device): Look = if (next == device) this else copy(
+        device = next,
+        map = if (next.layout != Layout.LARGE && map == MapChoice.BOTH) MapChoice.ROUTE else if (next.layout == Layout.LARGE && !large && map == MapChoice.ROUTE) MapChoice.BOTH else map,
+    )
 
     /** These choices with the band part of another: the direction, the screens, the start and the weather. */
     fun withBandOf(o: Look) = copy(
-        map = o.map, overview = o.overview, ahead = o.ahead, trip = o.trip, settings = o.settings, gps = o.gps, vibration = o.vibration, forecast = o.forecast,
+        map = o.map, overview = o.overview, turn = o.turn, ahead = o.ahead, trip = o.trip, settings = o.settings, gps = o.gps, vibration = o.vibration, buzzUntested = o.buzzUntested, forecast = o.forecast,
     )
 
     /** A scheme can bring its own layers, such as High contrast without streams. Layers the user changed stay. */
@@ -61,7 +81,10 @@ import kotlin.math.roundToInt
     val look: Look, val made: Long, val bytes: Long,
     /** The file can take a new forecast when it is sent again, and has one now. */
     val takesForecast: Boolean = false, val hasForecast: Boolean = false,
-)
+) {
+    /** On the device. */
+    val id get() = look.device.id(number)
+}
 
 /** Watchfaces made so far. Each has a folder with its GPX, a picture and the facts; the files for the band are in faces/. */
 class RouteStore(files: File) {
@@ -80,16 +103,21 @@ class RouteStore(files: File) {
     /** Has a folder of its own, so that two routes can have the same name. */
     fun face(route: Saved) = File(File(faces, "${route.number}"), fileName(route.name))
 
-    /** The same line on the ground keeps its number, also after the route was deleted here: it replaces the old one on the band. */
-    @Synchronized fun number(gpx: Gpx): Int {
-        val known = if (numbers.exists()) json.decodeFromString<Map<String, Int>>(numbers.readText()) else emptyMap()
-        val key = shape(gpx)
+    /** The same line on the ground keeps its number, also after the route was deleted here: it replaces the old one on that device. */
+    @Synchronized fun number(gpx: Gpx, device: Device = Device.BAND_9_PRO): Int {
+        val known = known()
+        // Each device has a watchface of its own.
+        val key = shape(gpx).let { if (device == Device.BAND_9_PRO) it else "$it ${device.name}" }
         return known[key] ?: ((known.values.maxOrNull() ?: (FIRST - 1)) + 1).also { write(numbers, json.encodeToString(known + (key to it)).toByteArray()) }
     }
 
+    /** Watchfaces of the same line on the ground, for any device, the newest first. */
+    fun same(gpx: Gpx): List<Saved> { val line = shape(gpx); val all = known().filterKeys { it.substringBefore(' ') == line }.values; return list.value.filter { it.number in all } }
+    private fun known(): Map<String, Int> = if (numbers.exists()) json.decodeFromString(numbers.readText()) else emptyMap()
+
     @Synchronized fun save(route: RouteModel, gpx: File, number: Int, name: String, look: Look, face: ByteArray, picture: ByteArray, kmh: Double, hasForecast: Boolean = false, poster: ByteArray? = null): Saved {
         val parts = route.sections.map { Part(it.trail, minOf(it.to, route.metres) - it.from) }
-        val saved = Saved(number, name, route.metres, route.climb, route.plannedSeconds(kmh), parts, look, System.currentTimeMillis(), face.size.toLong(), look.forecast, hasForecast)
+        val saved = Saved(number, name, route.metres, route.climb, route.plannedSeconds(kmh), parts, look, System.currentTimeMillis(), face.size.toLong(), look.weather, hasForecast)
         if (gpx != gpx(number)) write(gpx(number), gpx.readBytes())
         write(picture(number), picture)
         if (poster != null) write(poster(number), poster)

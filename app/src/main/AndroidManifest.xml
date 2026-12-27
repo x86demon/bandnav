@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Only on request: to find the region of this place, which stays on the phone, or its weather, asked with the place rounded to about a kilometre. -->
@@ -20,6 +21,10 @@
     <!-- Only for sending without Gadgetbridge, when it is switched on in Settings. -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <!-- Only for a hike together: phones of the group tell each other their place, encrypted. BandNav listens to nothing else. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 
     <queries>
         <package android:name="nodomain.freeyourgadget.gadgetbridge" />
@@ -63,6 +68,24 @@
                 <data android:mimeType="application/xml" />
                 <data android:mimeType="text/xml" />
                 <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <!-- An invitation to a hike together: from the camera, or from the page of the link. -->
+            <intent-filter android:label="@string/join_hike">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="bandnav" android:host="join" />
+            </intent-filter>
+            <intent-filter android:label="@string/join_hike">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="x86demon.github.io" android:pathPrefix="/bandnav/join" />
+            </intent-filter>
+            <intent-filter android:label="@string/join_hike">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
 

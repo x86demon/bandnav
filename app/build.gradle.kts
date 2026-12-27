@@ -15,8 +15,8 @@ android {
         applicationId = "dev.bandnav.phone"
         minSdk = 31
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.9"
+        versionCode = 24
+        versionName = "0.10-test"
     }
     // The key of the releases is not in the repository. BANDNAV_SIGNING names a file with storeFile, storePassword and keyAlias; without it the release stays unsigned.
     val signing = providers.environmentVariable("BANDNAV_SIGNING").orNull?.let(::File)
@@ -30,7 +30,9 @@ android {
         }
         buildTypes.getByName("release") { signingConfig = signingConfigs.getByName("release") }
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
+    // Devices that nobody has tried yet are only in debug builds and with -PallDevices.
+    buildTypes.forEach { it.buildConfigField("boolean", "ALL_DEVICES", "${it.name == "debug" || providers.gradleProperty("allDevices").isPresent}") }
     testOptions.unitTests.isIncludeAndroidResources = true
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -41,6 +43,7 @@ android {
 // The watchface is kept once, in watchface/. The app gets a copy of its scripts and icons.
 val faceAssets by tasks.registering(Sync::class) {
     from(rootDir.resolve("watchface/src")) { include("*.lua"); into("face/lua") }
+    for (part in listOf("compact", "letters")) from(rootDir.resolve("watchface/src/$part")) { include("*.lua"); into("face/$part") }
     from(rootDir.resolve("watchface/icons")) { into("face/icons") }
     into(layout.buildDirectory.dir("generated/face"))
 }
@@ -68,6 +71,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.5")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation("com.google.zxing:core:3.5.3") // the code of an invitation
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")
     testImplementation(platform("androidx.compose:compose-bom:2025.10.00"))

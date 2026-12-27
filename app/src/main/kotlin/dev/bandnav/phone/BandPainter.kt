@@ -5,8 +5,10 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.core.graphics.withRotation
+import dev.bandnav.core.Device
 import dev.bandnav.core.Forecast
 import dev.bandnav.core.Gps
+import dev.bandnav.core.Layout
 import dev.bandnav.core.MapChoice
 import dev.bandnav.core.Mark
 import dev.bandnav.core.Pos
@@ -21,35 +23,46 @@ import kotlin.math.floor
 import kotlin.math.hypot
 
 /** The screens of the watchface. The map is always there, the others can be left out. */
-enum class Page(val title: String) { MAP("Map"), OVERVIEW("Overview"), AHEAD("Ahead"), TRIP("Trip"), SETTINGS("Settings") }
+enum class Page(val title: String) { MAP("Map"), OVERVIEW("Overview"), TURN("Next turn"), CLIMB("Climb"), AHEAD("Ahead"), TRIP("Trip"), SETTINGS("Settings") }
 
-fun Look.pages(): List<Page> = listOfNotNull(
-    Page.MAP, Page.OVERVIEW.takeIf { overview }, Page.AHEAD.takeIf { ahead }, Page.TRIP.takeIf { trip }, Page.SETTINGS.takeIf { settings },
-)
+/** The screens this device can have. The climb is a page of its own only where the map has no room for it. */
+val Device.pages: List<Page> get() = when (layout) {
+    Layout.LARGE -> Page.entries - Page.CLIMB
+    Layout.NARROW -> Page.entries - Page.OVERVIEW - Page.SETTINGS
+    Layout.WIDE -> Page.entries - Page.CLIMB - Page.SETTINGS
+}
+
+fun Look.pages(): List<Page> = device.pages.filter {
+    when (it) { Page.MAP, Page.CLIMB -> true; Page.OVERVIEW -> overview; Page.TURN -> turn; Page.AHEAD -> ahead; Page.TRIP -> trip; Page.SETTINGS -> settings }
+}
 
 /** A tile of the map and the place of its left top corner on the screen, before the turn of its picture. */
 class Placed(val id: Int, val x: Int, val y: Int)
 
-/** Draws the screens of the watchface in its own pixels, 336 x 480. Places and sizes are those of hike.lua. */
-class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val band: BandRoute) {
-    private val route = pictures.route
-    private val theme = pictures.scheme.theme
+/** Draws the screens of the watchface in the pixels of the device. Places and sizes are those of hike.lua; CompactPainter has those of compact.lua. */
+open class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val band: BandRoute) {
+    val device = pictures.route.device
+    val W = device.w
+    val H = device.h
+    private val MX = W / 2
+    protected val route = pictures.route
+    protected val theme = pictures.scheme.theme
     private val base = pictures.scheme.base
-    private val total = route.metres
+    protected val total = route.metres
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val label = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { typeface = Typeface.create("sans-serif", Typeface.NORMAL) }
-    private val picture = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    protected val picture = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 
-    private val follow = pictures.look.map != MapChoice.NORTH
+    protected val follow = pictures.look.map != MapChoice.NORTH
     private val maps = route.maps(pictures.look.map)
-    private val start = LocalDate.now().atTime(LocalTime.of(9, 0)).atZone(ZoneId.systemDefault()).toEpochSecond()
+    protected val start = LocalDate.now().atTime(LocalTime.of(9, 0)).atZone(ZoneId.systemDefault()).toEpochSecond()
     var forecast: Forecast = BandText.example(start)
 
     /** The side of the world that is up, in degrees. */
     fun up(along: Double): Int = if (!follow) 0 else route.plan.lastOrNull { along + 5 >= it.from }?.up ?: 0
 
     /** Where you are on the screen: lower on the map that follows the route, unless a panel covers that part. */
-    fun markerY(panel: Boolean = false) = if (follow && !(panel && flat != null)) MY_AHEAD else MY
+    open fun markerY(panel: Boolean = false) = if (follow && !(panel && flat != null)) device.low else device.mid
 
     /** The tiles seen at a place of the route, as draw_map of hike.lua finds them. */
     fun placed(along: Double, panel: Boolean = false, margin: Int = 0): List<Placed> {
@@ -77,12 +90,15 @@ class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val 
         }
     }
 
-    fun draw(c: Canvas, page: Page, along: Double, look: Look, panel: Boolean = false, tile: (Int) -> Bitmap?) = when (page) {
+    private var byPhone = false
+
+    open fun draw(c: Canvas, page: Page, along: Double, look: Look, panel: Boolean = false, tile: (Int) -> Bitmap?) = when (page.also { byPhone = look.source == Gps.PHONE }) {
         Page.MAP -> map(c, along, panel, tile)
         Page.OVERVIEW -> overview(c, along)
+        Page.TURN -> turn(c, along)
         Page.AHEAD -> ahead(c, along)
         Page.TRIP -> trip(c, along, look)
-        Page.SETTINGS -> settings(c, along, look)
+        Page.SETTINGS, Page.CLIMB -> settings(c, along, look)
     }
 
     /** The line that a tap on the bottom of the map opens on a route without a climb. */
@@ -94,7 +110,7 @@ class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val 
     }
 
     /** The weather on Ahead is left out: what the band will show is not known here. */
-    fun map(c: Canvas, along: Double, panel: Boolean = false, tile: (Int) -> Bitmap?) {
+    open fun map(c: Canvas, along: Double, panel: Boolean = false, tile: (Int) -> Bitmap?) {
         box(c, 0, 0, W, H, theme.bg)
         val up = up(along)
         for (t in placed(along, panel)) tile(t.id)?.let {
@@ -147,7 +163,7 @@ class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val 
         text(c, value, 312, 437, 24, theme.text, right = true)
     }
 
-    private fun iconOf(p: BandRoute.Next) = p.mark?.let { "e" + it.letter } ?: ICONS.getValue(p.kind)
+    protected fun iconOf(p: BandRoute.Next) = p.mark?.let { "e" + it.letter } ?: ICONS.getValue(p.kind)
 
     /** The places near the route, upright whatever side is up. One that would be cut or covered is left out, as in hike.lua. */
     private fun marks(c: Canvas, along: Double, panel: Boolean) {
@@ -166,7 +182,7 @@ class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val 
         }
     }
 
-    fun overview(c: Canvas, along: Double) {
+    open fun overview(c: Canvas, along: Double) {
         box(c, 0, 0, W, H, theme.bg)
         c.drawBitmap(pictures.overview, 0f, 44f, picture)
         val p = route.path.at(along)
@@ -176,6 +192,38 @@ class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val 
         text(c, "%s of %s km".format(kilometres(along.toInt()), kilometres(total)), Overview.W / 2, 418, 24, theme.text, middle = true)
         head(c, along)
     }
+
+    /** A large arrow, then the new way and what follows it. */
+    private fun turn(c: Canvas, along: Double) {
+        box(c, 0, 0, W, H, theme.bg)
+        val m = band.manoeuvre(along)
+        icon(c, "h${m.action}", 28, 78)
+        text(c, BandRoute.metres(m.metres), 166, 88, 46, theme.text)
+        text(c, TURNS.getValue(m.action), 166, 148, 22, theme.muted)
+        val a = band.after(along + m.metres, m.change)
+        val marked = a != null && a.trail != Trail.NONE
+        val name = if (a == null) "Arrive " + clock(total.toDouble()) else a.street ?: if (marked || m.change != null) trailName(a.trail) else null
+        val soon = a != null && a.metres <= 300
+        val top = if (name != null) 80 else 0
+        if (name != null || soon) box(c, 18, 244, 300, top + if (soon) 62 else 0, theme.card, 22f)
+        if (name != null) {
+            val x = if (marked) 98 else 38
+            if (marked) sign(c, 38, 267, 48, 36, a!!.trail)
+            text(c, BandText.cut(name, 26, 298 - x), x, if (a != null) 254 else 267, 26, theme.text)
+            if (a != null) text(c, "for " + BandRoute.metres(a.metres), x, 288, 20, theme.muted)
+        }
+        if (soon) {
+            if (name != null) box(c, 38, 323, 260, 2, theme.soft)
+            val y = 244 + top + 4
+            text(c, "then", 38, y + 10, 22, theme.muted)
+            icon(c, if (a!!.action == 14) "ef2" else "pn${a.action}", 94, y + 11)
+            val next = a.nextStreet?.takeIf { it != a.street } ?: a.nextTrail?.let(::trailName) ?: TURNS.getValue(a.action)
+            text(c, BandText.cut(next, 24, 166), 132, y + 9, 24, theme.text)
+        }
+        head(c, along)
+    }
+
+    protected fun trailName(t: Trail) = if (t == Trail.NONE) "No marks" else "${t.title} trail"
 
     fun ahead(c: Canvas, along: Double) {
         box(c, 0, 0, W, H, theme.bg)
@@ -237,7 +285,7 @@ class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val 
         text(c, light, 40, 192, 22, if (spare != null && spare < 3600) theme.alert else theme.text)
 
         // While GPS sleeps with the screen, the distance walked is not known: its row is left out.
-        val few = look.gps == Gps.SCREEN
+        val few = look.gps != Gps.ALWAYS
         val h = band.heights(along)
         val size = 30
         fun tile(col: Int, row: Int, name: String, value: String, what: String) {
@@ -282,8 +330,8 @@ class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val 
         val tall = if (both) 115 else 150
         val buttons = listOfNotNull(
             Triple("sa", "Map", "Follows route").takeIf { both },
-            Triple("sg", "GPS", if (look.gps == Gps.SCREEN) "Screen on only" else "Always on"),
-            Triple(if (look.vibration) "sv" else "so", "Vibration", if (look.vibration) "On" else "Off"),
+            Triple(if (look.gps == Gps.PHONE) "sp" else "sg", "GPS", when (look.gps) { Gps.ALWAYS -> "Always on"; Gps.SCREEN -> "Screen on only"; Gps.PHONE -> "From phone" }),
+            Triple(if (look.vibrates) "sv" else "so", "Vibration", if (look.vibrates) "On" else "Off"),
         )
         for ((i, b) in buttons.withIndex()) {
             val y = 48 + i * (tall + 10)
@@ -304,16 +352,16 @@ class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val 
         return "Preview of the band, ${kilometres(along.toInt())} of ${kilometres(total)} km. ${if (here.trail == Trail.NONE) "No marks" else "${here.trail.title} trail"}. $next"
     }
 
-    private fun head(c: Canvas, along: Double) {
+    protected open fun head(c: Canvas, along: Double) {
         box(c, 0, 0, W, 40, theme.bg)
-        icon(c, "ig", 40, 9)
+        icon(c, if (byPhone) "cg" else "ig", 40, 9)
         text(c, clock(along), 72, 6, 24, theme.text)
         icon(c, "if", 186, 10)
         text(c, BandRoute.metres(total - along), 296, 6, 24, theme.text, right = true)
     }
 
     /** The painted sign: white, the colour, white. Black gets a thin white line at the sides and a taller stripe. */
-    private fun sign(c: Canvas, x: Int, y: Int, w: Int, h: Int, trail: Trail) {
+    protected fun sign(c: Canvas, x: Int, y: Int, w: Int, h: Int, trail: Trail) {
         box(c, x, y, w, h, BLACK, 4f)
         box(c, x + 2, y + 2, w - 4, h - 4, WHITE, 2f)
         val black = trail == Trail.BLACK
@@ -322,7 +370,7 @@ class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val 
         box(c, x + 2 + side, y + 2 + (h - 4 - tall) / 2, w - 4 - 2 * side, tall, paint(trail))
     }
 
-    private fun what(p: BandRoute.Next) = when (p.kind) {
+    protected fun what(p: BandRoute.Next) = when (p.kind) {
         BandRoute.Kind.COLOUR -> if (p.trail == Trail.NONE) "No marks" else "${p.trail!!.title} trail"
         BandRoute.Kind.TOP -> "Top ${floor(p.height + 0.5).toInt()} m"
         BandRoute.Kind.SADDLE -> p.name ?: "Pass"
@@ -330,31 +378,29 @@ class BandPainter(private val files: FaceFiles, val pictures: LookPictures, val 
     }
 
     /** The hike of the preview starts at nine. */
-    private fun clock(at: Double) = ((9 * 3600 + band.seconds(0.0, at)) / 60).let { "%02d:%02d".format(it / 60 % 24, it % 60) }
+    protected fun clock(at: Double) = ((9 * 3600 + band.seconds(0.0, at)) / 60).let { "%02d:%02d".format(it / 60 % 24, it % 60) }
 
-    private fun dir16(a: Double) = floor(a / 22.5 + 0.5).toInt().mod(16)
-    private fun icon(c: Canvas, name: String, x: Int, y: Int) = c.drawBitmap(files.icon(base, name), x.toFloat(), y.toFloat(), picture)
+    protected fun dir16(a: Double) = floor(a / 22.5 + 0.5).toInt().mod(16)
+    protected fun icon(c: Canvas, name: String, x: Int, y: Int) = c.drawBitmap(files.icon(base, name), x.toFloat(), y.toFloat(), picture)
 
-    private fun box(c: Canvas, x: Int, y: Int, w: Int, h: Int, colour: Int, radius: Float = 0f) {
+    protected fun box(c: Canvas, x: Int, y: Int, w: Int, h: Int, colour: Int, radius: Float = 0f) {
         fill.color = colour
         c.drawRoundRect(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat(), radius, radius, fill)
     }
 
-    private fun text(c: Canvas, s: String, x: Int, y: Int, size: Int, colour: Int, right: Boolean = false, middle: Boolean = false) {
+    protected fun text(c: Canvas, s: String, x: Int, y: Int, size: Int, colour: Int, right: Boolean = false, middle: Boolean = false) {
         label.textSize = size.toFloat()
         label.color = colour
         label.textAlign = if (right) Paint.Align.RIGHT else if (middle) Paint.Align.CENTER else Paint.Align.LEFT
-        c.drawText(s, x.toFloat(), y + size * 0.93f, label)
+        c.drawText(device.shown(s), x.toFloat(), y + size * 0.93f, label)
     }
 
     companion object {
-        const val W = LookPictures.BAND_W
-        const val H = LookPictures.BAND_H
-        private const val MX = 168
-        private const val MY = 236
-        private const val MY_AHEAD = 290
+        fun of(files: FaceFiles, pictures: LookPictures, band: BandRoute) = if (pictures.route.device.layout == Layout.LARGE) BandPainter(files, pictures, band) else CompactPainter(files, pictures, band)
+
         private const val BLACK = 0xFF000000.toInt()
         private const val WHITE = 0xFFFFFFFF.toInt()
+        val TURNS = mapOf(1 to "Straight on", 2 to "Turn left", 3 to "Turn right", 4 to "Slightly left", 5 to "Slightly right", 8 to "Turn back", 9 to "Turn back", 14 to "Finish")
         private val ICONS = mapOf(
             BandRoute.Kind.TOP to "es", BandRoute.Kind.PEAK to "es", BandRoute.Kind.SADDLE to "es", BandRoute.Kind.HUT to "eh", BandRoute.Kind.VIEWPOINT to "ev",
             BandRoute.Kind.WATERFALL to "ew", BandRoute.Kind.SPRING to "ew", BandRoute.Kind.SHELTER to "et", BandRoute.Kind.FINISH to "ef",

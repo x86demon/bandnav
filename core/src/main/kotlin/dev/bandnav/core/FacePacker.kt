@@ -4,9 +4,9 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Packs Lua watchfaces for the Xiaomi Smart Band 9 Pro. The layout is described in watchface/packer/facepack.py. */
+/** Packs Lua watchfaces. The layout is described in watchface/packer/facepack.py. It is the same for all devices but for the size of the preview. */
 public object FacePacker {
-    public const val PREVIEW_W: Int = 230
+    public const val PREVIEW_W: Int = 230 // of the Smart Band 9 Pro
     public const val PREVIEW_H: Int = 328
     public const val NAME_BYTES: Int = 63
 
@@ -16,9 +16,9 @@ public object FacePacker {
     internal const val NAME_AT = 0x68
     private const val JOINER = 0x200D // holds the parts of an emoji together
 
-    /** files: "lua/main.lua" to content. previewBgra: 230 x 328 pixels, four bytes each. */
-    public fun pack(id: String, name: String, files: Map<String, ByteArray>, previewBgra: ByteArray): ByteArray =
-        assemble(id, name, files, encodePreview(previewBgra))
+    /** files: "lua/main.lua" to content. previewBgra: four bytes for each pixel, in the size of the device. */
+    public fun pack(id: String, name: String, files: Map<String, ByteArray>, previewBgra: ByteArray, device: Device = Device.BAND_9_PRO): ByteArray =
+        assemble(id, name, files, encodePreview(previewBgra, device.previewW, device.previewH))
 
     /** The same watchface with one file added or replaced. Throws FaceException unless the file is whole. */
     public fun put(face: ByteArray, path: String, content: ByteArray): ByteArray {
@@ -107,9 +107,9 @@ public object FacePacker {
     }
 
     /** Runs of equal pixels. A single pixel has the marker 0x81, as the original compiler writes it. */
-    private fun encodePreview(bgra: ByteArray): ByteArray {
-        require(bgra.size == PREVIEW_W * PREVIEW_H * 4) { "preview must be $PREVIEW_W x $PREVIEW_H BGRA" }
-        val pixels = IntArray(PREVIEW_W * PREVIEW_H).also { little(bgra).asIntBuffer().get(it) }
+    private fun encodePreview(bgra: ByteArray, w: Int, h: Int): ByteArray {
+        require(bgra.size == w * h * 4) { "preview must be $w x $h BGRA" }
+        val pixels = IntArray(w * h).also { little(bgra).asIntBuffer().get(it) }
         val out = little(20 + pixels.size * 5)
         out.moveTo(20)
         var i = 0
@@ -120,7 +120,7 @@ public object FacePacker {
             i += n
         }
         val end = out.position()
-        out.putInt(0, 0x400).putShort(4, PREVIEW_W.toShort()).putShort(6, PREVIEW_H.toShort()).putInt(8, end - 12)
+        out.putInt(0, 0x400).putShort(4, w.toShort()).putShort(6, h.toShort()).putInt(8, end - 12)
         out.putInt(12, 0x5AA521E0).putInt(16, (bgra.size shl 4) or 4)
         return out.array().copyOf(end)
     }

@@ -1,4 +1,4 @@
--- Hike watchface, started by main.lua. A tap shows the next screen: Map, Overview, Ahead, Trip, Settings. Works without the phone.
+-- Hike watchface, started by main.lua. A tap shows the next screen: Map, Overview, Next turn, Ahead, Trip, Settings. Works without the phone.
 -- On the map a tap on the bottom shows or hides the climb.
 local lvgl = require("lvgl")
 local trail, ahead, walk, map, trip = require("trail"), require("ahead"), require("walk"), require("trailmap"), require("trip")
@@ -11,6 +11,7 @@ local marks = optional("marks") or {} -- places near the route: x, y and the let
 assert(type(map.tiles) == "table", "no map pictures")
 local set = settings.load(setup, map)
 local demo_ok, demo = pcall(require, "demo") -- only in demo watchfaces
+local phone = require("phone").new(map.pts) -- the place that the phone sends, when GPS is set to it
 local dm_ok, dataman = pcall(require, "dataman")
 local W, H = 336, 480
 local theme = require("theme")
@@ -53,7 +54,7 @@ local function dir16(a) return math.floor(a / 22.5 + 0.5) % 16 end
 
 local root = box(nil, 0, 0, W, H)
 local pages = {}
-for i = 1, 5 do pages[i] = box(root, 0, 0, W, H) end
+for i = 1, 6 do pages[i] = box(root, 0, 0, W, H) end
 local legs = ahead.legs(map)
 local points = ahead.points(map, legs, map.points, marks)
 local pace = 1
@@ -293,7 +294,7 @@ else
 end
 -- While GPS sleeps with the screen, the distance walked is not known: its row is left out.
 local function place_tiles()
-  local few = set.gps == "screen"
+  local few = set.gps ~= "always"
   for _, t in ipairs(tiles) do
     local y = ROWS_Y + (t.row - (few and 2 or 1)) * ROW_STEP
     for _, k in ipairs { "i", "v", "l" } do hide(t[k], few and t.row == 1) end
@@ -316,7 +317,51 @@ for _, b in ipairs { { "map", "Map" }, { "gps", "GPS" }, { "vibration", "Vibrati
   end
 end
 
--- Off the route the next points mean nothing, so Ahead shows the way back instead.
+-- 6. Next turn, shown after the Overview: a large arrow, then the new way and what follows it.
+local draw_turn
+do
+  local TURN = { "Straight on", "Turn left", "Turn right", "Slightly left", "Slightly right", [8] = "Turn back", [9] = "Turn back", [14] = "Finish" }
+  local n_icon, n_dist, n_what = image(pages[6], 28, 78, "h14"), text(pages[6], 166, 88, 164, 46), text(pages[6], 166, 148, 164, 22, MUTED)
+  local TO_H, THEN_H = 80, 62 -- the two rows of the card
+  local n_card = box(pages[6], 18, 244, 300, TO_H + THEN_H, CARD, 22)
+  local n_to, n_then = box(n_card, 14, 6, 272, TO_H - 10, CARD), box(n_card, 14, TO_H + 4, 272, THEN_H - 10, CARD)
+  local n_line = box(n_card, 20, TO_H - 1, 260, 2, DARK)
+  local n_sign = box(n_to, 6, 17, 48, 36, "#000000", 4)
+  box(n_sign, 2, 2, 44, 32, "#FFFFFF", 2)
+  local n_paint = box(n_sign, 2, 13, 44, 11, "#FFFFFF")
+  local n_name, n_for = text(n_to, 6, 4, 260, 26), text(n_to, 6, 38, 200, 20, MUTED)
+  text(n_then, 6, 10, 60, 22, MUTED):set { text = "then" }
+  local n_arrow, n_next = image(n_then, 62, 11, "pn1"), text(n_then, 100, 9, 166, 24)
+  local THEN_M = 300 -- what comes later than this is not worth remembering
+  draw_turn = function(r, now, live)
+    local action, metres, change = trail.manoeuvre(r, map.turns)
+    src(n_icon, "h" .. action)
+    put(n_dist, { text = trail.metres(metres), text_color = live and WHITE or MUTED })
+    put(n_what, { text = TURN[action] })
+    local a = ahead.after(map, streets, r.along + metres, change)
+    local paint = a and PAINT[a.colour]
+    local name = a and (a.street or change and NAME[change] or paint and NAME[a.colour])
+    if not a then name = "Arrive " .. os.date("%H:%M", now + eta(r.along, map.total)) end
+    hide(n_to, not name)
+    if name then
+      hide(n_sign, not paint)
+      if paint then stripe(n_paint, paint, 44, 32) end
+      local x = paint and 66 or 6
+      put(n_name, { x = x, y = a and 4 or 17, text = trip.cut(name, 26, 266 - x) })
+      put(n_for, { x = x, text = a and "for " .. trail.metres(a.metres) or "" })
+    end
+    local soon = a and a.metres <= THEN_M
+    hide(n_then, not soon); hide(n_line, not (soon and name)); hide(n_card, not (soon or name))
+    put(n_card, { h = (name and TO_H or 0) + (soon and THEN_H or 0) })
+    if soon then
+      put(n_then, { y = (name and TO_H or 0) + 4 })
+      src(n_arrow, a.action == 14 and "ef2" or "pn" .. a.action)
+      put(n_next, { text = trip.cut(a.next_street ~= a.street and a.next_street or a.next_colour and NAME[a.next_colour] or TURN[a.action], 24, 166) })
+    end
+  end
+end
+
+-- Off the route the next points mean nothing, so Ahead and Next turn show the way back instead.
 local alarm = box(root, 0, 40, W, 440)
 text(alarm, 0, 14, W, 32, AMBER, MID):set { text = "Off the route" }
 local alarm_i, alarm_l = image(alarm, 88, 80, "k0"), text(alarm, 0, 260, W, 52, WHITE, MID)
@@ -347,15 +392,22 @@ if dm_ok and type(dataman) == "table" then
     pcall(dataman.subscribe, name, root, function(_, v)
       sky[key] = type(v) == "number" and v / 256 or nil
       if os.time() - started > 3 then sky.at = os.time() end -- a phone sent it just now; the first call only tells the old value
+      if key == "temp" then phone:set(key, v) end
     end)
+  end
+  -- The phone sends its place as these values, see phone.lua.
+  for key, name in pairs { air = "weatherCurrentAirQualityIndex", uv = "weatherCurrentUVIndex", humidity = "weatherCurrentHumidity" } do
+    pcall(dataman.subscribe, name, root, function(_, v) phone:set(key, v) end)
   end
   -- Raw step values are the count times 256.
   if not demo_ok then pcall(dataman.subscribe, "healthStepCount", root, function(_, v) steps = type(v) == "number" and v / 256 or nil end) end
 end
 
 -- Sensors stay open while the screen is off, unless the settings say otherwise: a new GPS search takes about 26 s.
-local gps, compass, gps_raw
-local function read_gps()
+local gps, compass, read_gps
+do
+local gps_raw
+function read_gps()
   gps = gps or io.open("/dev/uorb/sensor_gps0", "rb")
   local data = gps and gps:read("*a")
   if not data or #data < 28 or data == gps_raw then return nil end
@@ -363,6 +415,7 @@ local function read_gps()
   local lat, lon = string.unpack("<ff", data, 17)
   if lat ~= lat or lon ~= lon or (lat == 0 and lon == 0) or math.abs(lat) > 90 or math.abs(lon) > 180 then return nil end
   return lat, lon
+end
 end
 local heading, compass_on = 0, false
 local function read_compass()
@@ -503,13 +556,13 @@ draw[4] = function(now, live)
     text_color = spare and spare < 3600 and AMBER or WHITE })
   local time = counted and now - counted or 0
   place_tiles()
-  if set.gps ~= "screen" then
+  if set.gps == "always" then
     show_tile(t_walked, trail.metres(walked.metres)); put(t_walked.l, { text = time >= 60 and "in " .. trip.span(time) or "walked" })
     show_tile(t_speed, time >= 60 and walked.metres >= 50 and string.format("%.1f km/h", walked.metres / time * 3.6) or "--")
   end
   if h then show_tile(t_up, h.up .. " m"); show_tile(t_down, h.down .. " m"); show_tile(t_height, h.now .. " m") end
   show_tile(t_battery, battery and string.format("%d %%", math.floor(battery + 0.5)) or "--", battery and battery <= 20 and AMBER or WHITE)
-  local temp, kind = weather.now(forecast, sky, now)
+  local temp, kind = weather.now(forecast, phone:sends() and {} or sky, now)
   hide(t_temp, not temp); hide(t_sky, not (temp and kind))
   if temp then put(t_temp, { text = temp .. "°" }) end
   if temp and kind then src(t_sky, "x" .. kind) end
@@ -517,10 +570,12 @@ end
 draw[5] = function()
   for _, b in ipairs(buttons) do
     if b.key == "map" then src(b.icon, set.map == "route" and "sa" or "sn"); put(b.value, { text = set.map == "route" and "Follows route" or "North up" })
-    elseif b.key == "gps" then src(b.icon, "sg"); put(b.value, { text = set.gps == "screen" and "Screen on only" or "Always on" })
+    elseif b.key == "gps" then src(b.icon, set.gps == "phone" and "sp" or "sg"); put(b.value, { text = set.gps == "screen" and "Screen on only" or set.gps == "phone" and "From phone" or "Always on" })
     else src(b.icon, set.vibration and "sv" or "so"); put(b.value, { text = set.vibration and "On" or "Off" }) end
   end
 end
+
+draw[6] = function(now, live) draw_turn(r, now, live) end
 
 local function show()
   local now, caption = os.time(), nil
@@ -533,14 +588,22 @@ local function show()
     first_fix, counted = started, started; now = started + ahead.seconds(map, 0, r.along); walked.metres = r.along
     caption = t < 3 and "Demo: " .. scene.name or nil
   else
-    local lat, lon = read_gps()
+    local by_phone = set.gps == "phone"
+    local px, py, age
+    if by_phone then px, py, age = phone:next(now)
+    else
+      local lat, lon = read_gps()
+      if lat then px, py = trail.to_xy(map, lat, lon); age = 0 end
+    end
     read_compass()
     r = located or plan
-    if not lat then steady = settling:next(now) end
-    if lat then
-      pos, fixed_at = { trail.to_xy(map, lat, lon) }, now
-      steady = settling:next(now, pos[1], pos[2])
-      searching = nil
+    if not by_phone and not px then steady = settling:next(now) end
+    if px then
+      pos = { px, py }
+      if age then fixed_at = now - age end
+      if age and age <= phone.SILENT_S then searching = nil end
+      -- The phone has settled long ago.
+      if by_phone then steady = age ~= nil and age <= phone.SILENT_S else steady = settling:next(now, px, py) end
       located = route:locate(pos[1], pos[2], steps, compass_on and heading or nil)
       r = located
       -- Start and finish were mixed up: what was measured from the wrong place does not count.
@@ -551,7 +614,7 @@ local function show()
           if not first_along then first_along, along_at = r.along, now end -- the way to the route is not part of the plan
           pace = ahead.pace(map, first_along, r.along, now - along_at)
         end
-        if set.gps ~= "screen" then counted = counted or now; walked:add(now, pos[1], pos[2], not r.off_route and r.along or nil, steps) end
+        if set.gps == "always" then counted = counted or now; walked:add(now, pos[1], pos[2], not r.off_route and r.along or nil, steps) end
         if steady then
           local action, distance, change = trail.manoeuvre(r, map.turns)
           local kind = warn:next(r, action, distance, change)
@@ -559,17 +622,25 @@ local function show()
         end
       end
     end
-    live = fixed_at ~= nil and math.abs(now - fixed_at) <= STALE_S -- the clock can be set back
-    if searching and not live and now >= searching then caption = "GPS search " .. now - searching .. " s" end
+    live = fixed_at ~= nil and math.abs(now - fixed_at) <= (by_phone and phone.SILENT_S or STALE_S) -- the clock can be set back
+    if by_phone then
+      if phone.ended then live = false; caption = "Phone: broadcast is off"
+      elseif not live and searching and now >= searching then
+        local wait = now - searching
+        local gone = fixed_at and now - fixed_at > phone.SILENT_S and wait > 2
+        caption = not gone and wait <= phone.SILENT_S and "Waiting for the phone" or fixed_at and "Phone lost, last " .. os.date("%H:%M", fixed_at) or "No place from the phone"
+      elseif not live then searching = now - phone.SILENT_S - 1 end
+    elseif searching and not live and now >= searching then caption = "GPS search " .. now - searching .. " s" end
   end
   local x, y = pos and pos[1], pos and pos[2]
   if r.off > FAR_M then caption = "Route is " .. trail.metres(r.off) .. " away"; r, x, y = plan, nil, nil end
-  src(gps_i, pos == nil and "is" or live and "ig" or "iy")
+  if set.gps == "phone" and not demo_ok then src(gps_i, pos == nil and "cs" or live and "cg" or "cy")
+  else src(gps_i, pos == nil and "is" or live and "ig" or "iy") end
   put(time_l, { text = os.date("%H:%M", now) })
   put(left_l, { text = trail.metres(r.left) })
   for i = 1, #pages do hide(pages[i], i ~= design) end
   for _, b in ipairs(buttons) do hide(b.box, design ~= 5) end
-  local lost = r.off_route and design == 3
+  local lost = r.off_route and (design == 3 or design == 6)
   hide(alarm, not lost)
   hide(m_bar, design ~= 1); hide(m_climb, design ~= 1 or not panel_on)
   if lost then src(alarm_i, "k" .. dir16((r.back - heading) % 360)); put(alarm_l, { text = trail.metres(r.off) }) end
@@ -592,13 +663,20 @@ local function on_tap(targets, action)
 end
 -- The map is always there; the app can leave out the others.
 local order, here = { 1 }, 1
-for i, key in ipairs { "overview", "ahead", "trip", "settings" } do if not (type(setup.screens) == "table" and setup.screens[key] == false) then order[#order + 1] = i + 1 end end
-on_tap({ pages[1], pages[2], pages[3], pages[4], pages[5], alarm, head }, function() here = here % #order + 1; design = order[here] end)
+for _, s in ipairs { { "overview", 2 }, { "turn", 6 }, { "ahead", 3 }, { "trip", 4 }, { "settings", 5 } } do
+  if not (type(setup.screens) == "table" and setup.screens[s[1]] == false) then order[#order + 1] = s[2] end
+end
+on_tap({ pages[1], pages[2], pages[3], pages[4], pages[5], pages[6], alarm, head }, function() here = here % #order + 1; design = order[here] end)
 for _, b in ipairs(buttons) do
   on_tap({ b.box }, function()
     if b.key == "map" then set.map, facing = set.map == "route" and "north" or "route", nil
     elseif b.key == "gps" then
-      set.gps = set.gps == "screen" and "always" or "screen"
+      set.gps = set.gps == "always" and "screen" or set.gps == "screen" and "phone" or "always"
+      if set.gps ~= "screen" then -- the place comes from somewhere else now
+        close_sensors() -- the ones still needed open again at once
+        fixed_at, searching, steady = nil, os.time(), false
+        settling:reset(); phone:wake(os.time())
+      end
       walked, counted = walk.new(), nil -- not measured all the time, so it begins again
     else
       set.vibration = not set.vibration
@@ -610,6 +688,7 @@ end
 on_tap({ m_bar, m_climb }, function() panel_on = not panel_on end)
 
 local face = {}
+phone:wake(os.time())
 local timer = lvgl.Timer { period = 1000, cb = function()
   safe_show()
   -- main.lua wants to know when the watchface has run for some seconds.
@@ -622,10 +701,12 @@ end }
 safe_show()
 function face.pause()
   timer:pause()
-  if set.gps == "screen" then close_sensors() end
+  if set.gps ~= "always" then close_sensors() end
 end
 function face.resume()
-  if set.gps == "screen" and not gps then searching = os.time(); settling:reset(); steady = false end
+  phone:wake(os.time())
+  if set.gps == "phone" then searching = os.time(); steady = false
+  elseif set.gps == "screen" and not gps then searching = os.time(); settling:reset(); steady = false end
   safe_show()
   timer:resume()
 end

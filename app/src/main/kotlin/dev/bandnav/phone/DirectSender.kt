@@ -15,6 +15,7 @@ import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import dev.bandnav.core.Device
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
@@ -55,26 +56,46 @@ class KeystoreBox : SecretBox {
     }
 }
 
-/** The key of the band, encrypted. It is used only to log in to the band: never shown again, logged or backed up. */
+/** The key of each band, encrypted. It is used only to log in to that band: never shown again, logged or backed up. */
 class BandKey(context: Context, private val box: SecretBox) {
     private val store = context.getSharedPreferences("band", Context.MODE_PRIVATE)
-    var saved by mutableStateOf(store.contains("key")); private set
+    private var names by mutableStateOf(store.all.keys.toSet())
+    /** There is a key for any band. */
+    val saved get() = names.any { it.startsWith("key") }
+
+    // Older versions kept one key without a name, for a Band 9 Pro.
+    private fun entry(band: Band?): String? = listOfNotNull(band?.let { "key " + it.address }, "key".takeIf { band == null || band.device == Device.BAND_9_PRO }).find { it in names }
+    fun has(band: Band) = entry(band) != null
 
     /** False when the text is no key or the phone cannot keep it safe. */
-    fun save(text: String): Boolean {
+    fun save(text: String, band: Band? = null): Boolean {
         val key = BandLink.key(text) ?: return false
         val locked = runCatching { box.lock(key) }.getOrNull() ?: return false
-        store.edit { putString("key", Base64.encodeToString(locked, Base64.NO_WRAP)) }
-        saved = true
+        store.edit { putString(if (band == null) "key" else "key " + band.address, Base64.encodeToString(locked, Base64.NO_WRAP)) }
+        names = store.all.keys.toSet()
         return true
     }
 
-    fun remove() { store.edit { remove("key") }; saved = false }
+    fun remove(band: Band? = null) {
+        val old = entry(band) ?: return
+        store.edit { remove(old) }
+        names = store.all.keys.toSet()
+    }
 
-    fun read(): ByteArray? = store.getString("key", null)?.let { runCatching { box.open(Base64.decode(it, Base64.NO_WRAP)) }.getOrNull() }
+    /** The key without a name let BandNav into this band, so it belongs to it. */
+    fun adopt(band: Band) {
+        if (entry(band) != "key") return
+        store.edit { putString("key " + band.address, store.getString("key", null)); remove("key") }
+        names = store.all.keys.toSet()
+    }
+
+    fun read(band: Band? = null): ByteArray? = entry(band)?.let { store.getString(it, null) }?.let { runCatching { box.open(Base64.decode(it, Base64.NO_WRAP)) }.getOrNull() }
 }
 
-class Band(val name: String, val address: String)
+class Band(val name: String, val address: String) {
+    /** Null: BandNav makes nothing for it. */
+    val device: Device? get() = Device.of(name) ?: Device.BAND_9_PRO.takeIf { "Band 9 Pro" in name }
+}
 
 /** An open link to a band. */
 interface BandSocket : Closeable {
@@ -82,13 +103,13 @@ interface BandSocket : Closeable {
     val output: OutputStream
 }
 
-/** The bands this phone is paired with. */
+/** The bands this phone is paired with, of those BandNav makes watchfaces for. */
 open class Bands(private val context: Context) {
     /** Throws SecurityException without the permission. */
     @SuppressLint("MissingPermission")
     open fun paired(): List<Band> {
         val all = context.getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices.orEmpty().map { Band(it.name.orEmpty(), it.address) }
-        return all.filter { "Band 9 Pro" in it.name }.sortedBy { it.name }
+        return all.filter { it.device in OFFERED }.sortedBy { it.name }
     }
 
     /** Not connected yet, so that it can be closed while it tries. */
@@ -107,7 +128,7 @@ open class Bands(private val context: Context) {
 }
 
 /** A watchface on its way to the band. made: when, to know later which version is there. */
-class Parcel(val number: Int, val name: String, val face: File, val made: Long)
+class Parcel(val number: Int, val name: String, val face: File, val made: Long, val device: Device = Device.BAND_9_PRO) { val id get() = device.id(number) }
 
 /** Sends watchfaces to the band without Gadgetbridge, one after the other. The link stays open until the user has read the result. */
 class DirectSender(private val scope: CoroutineScope, private val hub: BandHub, private val bands: Bands) {
@@ -116,22 +137,30 @@ class DirectSender(private val scope: CoroutineScope, private val hub: BandHub, 
         /** which: such as "2 of 3, Saturday loop", when there are several. */
         class Sending(val share: Float?, val about: String, val which: String? = null) : State
         /** staying: the band was connected for a hike already. */
-        class Done(val chosen: Boolean, val about: String, val band: Band, val staying: Boolean, val count: Int = 1) : State
+        /** left: names of routes that were not sent, because they are made for another device. */
+        class Done(val chosen: Boolean, val about: String, val band: Band, val staying: Boolean, val count: Int = 1, val left: List<String> = emptyList()) : State
+        /** Nothing was sent: this band is connected, and the watchface is for another device. */
+        class Other(val band: Band, val parcels: List<Parcel>) : State
         class Failed(val text: String) : State
     }
 
     var state by mutableStateOf<State?>(null); private set
     private var work: Job? = null
 
-    fun send(parcels: List<Parcel>, to: Band? = null) {
-        if (work?.isActive == true || parcels.isEmpty()) return
+    fun send(all: List<Parcel>, to: Band? = null) {
+        if (work?.isActive == true || all.isEmpty()) return
         val band = to ?: hub.current ?: try {
-            val all = bands.paired()
-            if (all.size > 1) { state = State.Choose(all, parcels); return }
-            all.firstOrNull() ?: return fail(BandHub.NO_BAND)
+            val paired = bands.paired()
+            val fit = paired.filter { b -> all.any { it.device == b.device } }
+            if (fit.size > 1) { state = State.Choose(fit, all); return }
+            fit.firstOrNull() ?: return fail(if (paired.isEmpty()) BandHub.NO_BAND else "This watchface is made for ${all.first().device.title}, and none is paired with this phone. Nothing was sent.")
         } catch (e: SecurityException) {
             return fail(BandHub.NO_PERMISSION)
         }
+        // Compared before the first byte leaves the phone.
+        val parcels = all.filter { it.device == band.device }
+        if (parcels.isEmpty()) { state = State.Other(band, all); return }
+        val left = (all - parcels.toSet()).map { it.name }
         state = State.Sending(null, band.name)
         work = scope.launch {
             var arrived = 0
@@ -144,14 +173,15 @@ class DirectSender(private val scope: CoroutineScope, private val hub: BandHub, 
                         val about = about(band, info)
                         val which = if (parcels.size == 1) null else "${i + 1} of ${parcels.size}, ${p.name}"
                         val content = p.face.readBytes()
+                        if (Device.madeFor(content) != band.device) throw BandRefused(FaceRules.WRONG_DEVICE)
                         val began = SystemClock.elapsedRealtime()
-                        chosen = link.install("${p.number}", content, info) { share -> scope.launch { if (state is State.Sending) state = State.Sending(share, about, which) } }
+                        chosen = link.install(p.id, content, info) { share -> scope.launch { if (state is State.Sending) state = State.Sending(share, about, which) } }
                         Log.i("BandNav", "sent ${content.size} bytes in ${(SystemClock.elapsedRealtime() - began) / 1000} s")
                         arrived++
                         hub.arrived(p.number, p.made)
                         info = hub.ask(band, link, sent = true)
                     }
-                    State.Done(chosen, about(band, info), band, hub.current != null, parcels.size)
+                    State.Done(chosen, about(band, info), band, hub.current != null, parcels.size, left)
                 }
             } catch (e: BandRefused) {
                 State.Failed(e.message!!)

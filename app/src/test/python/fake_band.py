@@ -42,7 +42,7 @@ c.sendall(bytes.fromhex('badcfe' '00' '80' '0400' '000000' '02' 'ef'))
 c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 f = c.makefile('rb', buffering=0)
 seq = 0; faces = [b'365'] + ([FACE] if mode in ('installed', 'keeps', 'walk', 'cut') else []); keys = None; expect = 0; lost = [3, 300]; log = []
-want = None; got = b''; count = 0; held = 0; sets = 0; shown = faces[-1]
+want = None; got = b''; count = 0; held = 0; sets = 0; shown = faces[-1]; places = [(b'accu:5', b'Home'), (b'accu:167167', b'Old'), (b'accu:167167', b'Older')]
 zz = lambda v: (v >> 1) ^ -(v & 1)
 def ctr(k, d):
     e = Cipher(algorithms.AES(k), modes.CTR(k)).encryptor(); return e.update(d) + e.finalize()
@@ -58,6 +58,7 @@ def take(n):
         if not p: return b
         b += p
     return b
+one_forecast = lambda w: parse(one(w, 2))
 while True:
     head = take(8)
     if len(head) < 8: break
@@ -110,13 +111,22 @@ while True:
         if ok: shown = one(parse(one(m, 6)), 2)
         log.append('wake' if again else 'set %d' % ok)
         reply(N(1, 4) + N(2, 1) + B(6, N(4, int(ok))))
+    elif (ty, su) == (10, 5): reply(N(1, 10) + N(2, 5) + B(12, B(4, b''.join(B(1, B(1, a) + B(2, b)) for a, b in places))))
     elif ty == 10:
         w = parse(one(m, 12))
-        if su == 7: assert one(parse(one(w, 5)), 1).startswith(b'accu:')
+        if su == 7:
+            p = parse(one(w, 5)); assert one(p, 1).startswith(b'accu:'); places.append((one(p, 1), one(p, 2)))
+        elif su == 6:
+            new = [(one(parse(v), 1), one(parse(v), 2)) for k, v in parse(one(w, 4))]
+            assert new[0][0] == b'accu:167167' and {a for a, _ in new} == {a for a, _ in places} and len({a for a, _ in new}) == len(new); places = new
         elif su == 0:
             n = parse(one(w, 1)); t = parse(one(n, 3)); assert one(t, 1) == chr(8451).encode() and all(any(k == j for k, _ in n) for j in range(1, 10)) and one(n, 2) <= 33
+            assert places[0][0] == one(parse(one(n, 1)), 4), 'the weather of a place that is not the first'
+            u = zz(one(parse(one(n, 6)), 2))
+            if u >= 40: a = zz(one(parse(one(n, 7)), 2)); d = zz(one(parse(one(n, 4)), 2)); log.append('place %d/%d/%d/%d' % (a, u, zz(one(t, 2)), d)); continue
             log.append('weather %d' % zz(one(t, 2)))
             if mode == 'cut': c.shutdown(socket.SHUT_RDWR); break
+        elif log[-1].startswith('place'): assert one(parse(one(one_forecast(w), 1)), 4) == places[0][0]
         else:
             e = [parse(v) for k, v in parse(one(parse(one(w, 2)), 2))]; r = [parse(one(x, 3)) for x in e]
             log.append(('days' if su == 1 else 'hours') + ''.join(' %d' % zz(one(x, 2)) for x in r))

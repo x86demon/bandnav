@@ -11,6 +11,7 @@ class BandNavApp : Application() {
     /** Replaced in tests: there is no key store and no Bluetooth on a PC. */
     var box: SecretBox = KeystoreBox()
     var bands: Bands = Bands(this)
+    var radio: () -> Radio = { BleRadio(this) }
     val bandKey by lazy { BandKey(this, box) }
     val hub by lazy { BandHub(this) }
     /** Replaced in tests, which must not ask a real service. */

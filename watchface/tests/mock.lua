@@ -34,8 +34,19 @@ end
 function M.visible(w) while w do if w.hidden then return false end; w = w.parent end; return true end
 function M.texts() local t = {}; for _, w in ipairs(M.widgets) do if w.kind == "label" and M.visible(w) and w.p.text ~= "" then t[#t + 1] = w.p.text end end; return table.concat(t, " | ") end
 function M.find(pattern) for _, w in ipairs(M.widgets) do if w.kind == "image" and M.visible(w) and w.p.src:find(pattern) then return w end end end
-function M.tap(h) for _, w in ipairs(M.widgets) do if w.tap and M.visible(w) and w.p.h == h then w.tap(); return true end end end
+-- Tests written before the screen Next turn step over it, unless they set M.turns.
+function M.tap(h)
+  local done = M.press(h)
+  if done and h == 480 and not M.turns and M.find("^h%d") then return M.press(h) end
+  return done
+end
+function M.press(h) for _, w in ipairs(M.widgets) do if w.tap and M.visible(w) and w.p.h == h then w.tap(); return true end end end
 function M.dump(name) local f = real_open("work/" .. name .. ".tsv", "w")
-  for _, w in ipairs(M.widgets) do if M.visible(w) then local x, y, q = 0, 0, w; while q do x, y = x + (q.p.x or 0), y + (q.p.y or 0); q = q.parent end; local p = w.p
+  -- As the band draws them: what lies in a box comes with the box.
+  local inside, order = {}, {}
+  for _, w in ipairs(M.widgets) do local k = w.parent or M; inside[k] = inside[k] or {}; inside[k][#inside[k] + 1] = w end
+  local function add(k) for _, w in ipairs(inside[k] or {}) do order[#order + 1] = w; add(w) end end
+  add(M)
+  for _, w in ipairs(order) do if M.visible(w) then local x, y, q = 0, 0, w; while q do x, y = x + (q.p.x or 0), y + (q.p.y or 0); q = q.parent end; local p = w.p
     f:write(table.concat({ w.kind, x, y, p.w or 0, p.h or 0, tostring(p.bg_color or ""), tostring(p.text_color or ""), p.text_font or 0, p.text_align or 0, p.radius or 0, p.src or "", p.text or "" }, "\t"), "\n") end end; f:close() end
 return M

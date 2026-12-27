@@ -108,12 +108,12 @@ class VersionFiveTest {
 
     @Test fun setupAndForecastFiles() {
         assertEquals(
-            "return { stamp = \"1798000000123\", map = \"route\", gps = \"always\", vibration = true, screens = { overview = true, ahead = true, trip = true, settings = true } }\n",
+            "return { stamp = \"1798000000123\", map = \"route\", gps = \"always\", vibration = true, screens = { overview = true, turn = true, ahead = true, trip = true, settings = true } }\n",
             Setup().toLua(1798000000123, MapChoice.BOTH),
         )
-        val other = Setup(Gps.SCREEN, false, Screens(false, true, false, true))
+        val other = Setup(Gps.SCREEN, false, Screens(false, false, true, false, true))
         assertEquals(
-            "return { stamp = \"7\", map = \"north\", gps = \"screen\", vibration = false, screens = { overview = false, ahead = true, trip = false, settings = true } }\n",
+            "return { stamp = \"7\", map = \"north\", gps = \"screen\", vibration = false, screens = { overview = false, turn = false, ahead = true, trip = false, settings = true } }\n",
             other.toLua(7, MapChoice.NORTH),
         )
         assertTrue("map = \"route\"" in other.toLua(7, MapChoice.ROUTE))
@@ -158,8 +158,8 @@ class VersionFiveTest {
             val drawn = builder.draw(r, nothing, Schemes.dark, Layers(), choice = choice)
             val dir = File(Reference.build, "choices/${choice.name}").apply { deleteRecursively(); mkdirs() }
             File(Reference.hike, "tests/mock.lua").copyTo(File(dir, "mock.lua"))
-            for (bits in 0 until 16) {
-                val screens = Screens(bits and 1 != 0, bits and 2 != 0, bits and 4 != 0, bits and 8 != 0)
+            for (bits in 0 until 32) {
+                val screens = Screens(bits and 1 != 0, bits and 2 != 0, bits and 4 != 0, bits and 8 != 0, bits and 16 != 0)
                 val face = unpack(builder.pack("167220001", "x", drawn, Setup(screens = screens), Forecast(1797998400, List(72) { Sky(7, 'r') }), stamp = bits + 1L))
                 for ((name, content) in face.files) File(dir, name.removePrefix("lua/")).writeBytes(content)
                 File(dir, "check.lua").writeText(CHECK)
@@ -172,13 +172,14 @@ class VersionFiveTest {
         val CHECK = """
             package.path = "./?.lua;" .. package.path
             local M = require("mock")
+            M.turns = true
             local choice = ...
             dofile("main.lua")
             local map, setup = require("trailmap"), require("setup")
             local function screen()
               local s = M.texts()
               assert(not s:find("Error"), s)
-              if s:find("Tap here for the map") then return "settings" elseif s:find("Arrive in") then return "trip"
+              if s:find("Tap here for the map") then return "settings" elseif M.find("/?h%d+%.png") then return "turn" elseif s:find("Arrive in") then return "trip"
               elseif s:find("of %d+%.%d km") then return "overview" elseif s:find("Finish") then return "ahead" end
               return "map"
             end
@@ -190,7 +191,7 @@ class VersionFiveTest {
               end
             end
             local want = { "map" }
-            for _, k in ipairs { "overview", "ahead", "trip", "settings" } do if setup.screens[k] then want[#want + 1] = k end end
+            for _, k in ipairs { "overview", "turn", "ahead", "trip", "settings" } do if setup.screens[k] then want[#want + 1] = k end end
             for i = 1, #want + 1 do
               local name = want[(i - 1) % #want + 1]
               assert(screen() == name, "screen " .. i .. " is " .. screen() .. " instead of " .. name .. ": " .. M.texts())

@@ -50,6 +50,8 @@ You need a Smart Band 9 Pro, a phone with Android 12 or newer, [Gadgetbridge](ht
 - [The app](docs/app.md): preview, map styles, marks, places to eat, routes
 - [The watchface](docs/band.md): every screen of the band explained
 
+> You are reading about the test version 0.10. It adds Hike together and first watchfaces for other bands and watches, which nobody has tried on a real device yet. See its [release page](https://github.com/x86demon/bandnav/releases/tag/v0.10-test).
+
 > BandNav is an early version. In the mountains, always carry a second way to navigate.
 
 ## Compatibility
@@ -92,6 +94,8 @@ BandNav only adds a watchface, and you can delete it at any time. A faulty watch
 - The map server (Geofabrik) sees which region you download.
 - The weather service sees one place, rounded to about a kilometre.
 - The band key is stored encrypted on the phone and is used only to log in to the band.
+- Hike together sends your place to phones nearby by Bluetooth, encrypted for your group. There is no server. While it runs, somebody close by can notice the signal, but not read your place.
+- An invitation link contains the route and the key of the group. Send it only to the people you hike with.
 
 ## Build
 

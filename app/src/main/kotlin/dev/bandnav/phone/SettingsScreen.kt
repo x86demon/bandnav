@@ -54,11 +54,12 @@ import dev.bandnav.core.Scheme
 import dev.bandnav.core.Schemes
 import dev.bandnav.core.Trail
 
-private enum class Setting { LOOK, MARKS, MAP, SCREENS, WEATHER, KEY }
+private enum class Setting { LOOK, MARKS, MAP, SCREENS, WEATHER, KEY, DEVICE }
 
 @Composable
-fun SettingsScreen(settings: Settings, keys: Keys, bandKey: BandKey, test: suspend (Provider, String) -> String, go: (Screen) -> Unit, about: () -> Unit) = Box(Modifier.fillMaxSize().background(hues.ground)) {
+fun SettingsScreen(settings: Settings, keys: Keys, bandKey: BandKey, test: suspend (Provider, String) -> String, link: BandState, paired: List<Band>?, allow: () -> Unit, go: (Screen) -> Unit, about: () -> Unit) = Box(Modifier.fillMaxSize().background(hues.ground)) {
     var open by rememberSaveable { mutableStateOf<Setting?>(null) }
+    var keyOf by rememberSaveable { mutableStateOf<String?>(null) }
     val look = settings.look
     fun change(next: Look) { settings.look = next }
     Column(Modifier.fillMaxSize()) {
@@ -70,19 +71,36 @@ fun SettingsScreen(settings: Settings, keys: Keys, bandKey: BandKey, test: suspe
                 row(Icons.flag, "Marks on the map", listOf(look.marksText()).plus(look.favourites).joinToString()) { open = Setting.MARKS }
                 row(Icons.map, "Map direction", look.map.short) { open = Setting.MAP }
                 row(Icons.phone, "Screens on the band", look.screensText()) { open = Setting.SCREENS }
-                line { GpsChoice(look, ::change, Icons.target) }
-                switch("Vibration", look.vibration, "Only while the screen of the band is on", Icons.band) { change(look.copy(vibration = it)) }
-                switch("Store the forecast", look.forecast, "Fetched when you send the watchface", Icons.sunCloud) { change(look.copy(forecast = it)) }
+                if (look.device.gps) line { GpsChoice(look, ::change, Icons.target) }
+                switch("Vibration", look.vibrates, "Only while the screen of the band is on", Icons.band) { change(look.vibrating(it)) }
+                if (look.large) switch("Store the forecast", look.forecast, "Fetched when you send the watchface", Icons.sunCloud) { change(look.copy(forecast = it)) }
             }
             GroupTitle("Walking and weather")
             Group {
                 line { Speed(settings.kmh) { settings.kmh = it } }
                 row(Icons.sunCloud, "Weather source", settings.weather.title) { open = Setting.WEATHER }
             }
-            GroupTitle("Experimental")
+            GroupTitle("Band or watch")
             Group {
-                switch("Send without Gadgetbridge", settings.direct, "BandNav connects to the band itself", Icons.band) { settings.direct = it }
-                if (settings.direct) row(if (bandKey.saved) Icons.check else Icons.warning, "Band key", if (bandKey.saved) "Saved on this phone, encrypted" else "Needed to log in to the band") { open = Setting.KEY }
+                if (OFFERED.size > 1) row(Icons.band, "Device for new routes", settings.device?.let { "The connected one, else ${it.title}" } ?: "The connected one") { open = Setting.DEVICE }
+                line { Column {
+                    IconLine(Icons.share, "Send with")
+                    Choice(listOf(true to "BandNav", false to "Gadgetbridge"), settings.direct, Modifier.padding(vertical = 9.dp)) { settings.direct = it }
+                    Quiet(if (settings.direct) "BandNav connects itself. It sees the device, checks the match, and can send phone GPS." else "Gadgetbridge installs the watchface. It does not tell BandNav which device it is connected to.")
+                } }
+            }
+            if (settings.direct) {
+                GroupTitle("Paired with this phone")
+                Group {
+                    if (paired == null) row(Icons.search, "Show paired devices", "Asks for the permission Nearby devices", allow)
+                    else if (paired.isEmpty()) line { Quiet("None that BandNav knows, or Bluetooth is off.") }
+                    for (b in paired.orEmpty()) {
+                        val on = link.connection == Connection.ON && link.facts?.address == b.address
+                        val key = bandKey.has(b)
+                        row(if (key) Icons.check else Icons.warning, "${b.device?.title ?: b.name} ${b.tail}", if (!key) "Key needed to log in" else if (on) "Connected, key saved" else "Key saved, encrypted") { keyOf = b.address; open = Setting.KEY }
+                    }
+                }
+                Quiet("Each device has its own key.", Modifier.padding(start = 6.dp, top = 8.dp))
             }
             GroupTitle("App")
             Group {
@@ -110,7 +128,8 @@ fun SettingsScreen(settings: Settings, keys: Keys, bandKey: BandKey, test: suspe
                 }
             }
         }
-        Setting.KEY -> BandKeySheet(bandKey, close)
+        Setting.KEY -> BandKeySheet(bandKey, paired.orEmpty().find { it.address == keyOf }, close)
+        Setting.DEVICE -> DeviceSheet(look.device, link, close, "Routes you made keep their device.") { settings.device = it; open = null }
         null -> {}
     }
 }
@@ -154,7 +173,7 @@ private fun Option(title: String, text: String, on: Boolean, choose: () -> Unit)
 
 /** A made-up piece of map in the colours of a scheme. */
 @Composable
-private fun Sample(s: Scheme, layers: Layers) = Canvas(Modifier.fillMaxSize()) {
+internal fun Sample(s: Scheme, layers: Layers) = Canvas(Modifier.fillMaxSize()) {
     drawRect(Color(s.background))
     if (layers.forest) area(s.forest, 0f, 0f, .52f, 0f, .4f, .2f, .3f, .3f, 0f, .42f)
     if (layers.buildings) for ((x, y) in listOf(.62f to .1f, .8f to .16f, .66f to .27f, .1f to .74f, .28f to .8f)) drawRect(Color(s.building), Offset(x * size.width, y * size.height), Size(size.width * .13f, size.height * .07f))

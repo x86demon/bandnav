@@ -41,7 +41,7 @@ class GalleryTest {
                 File(out, "$name-$title-$id.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
             }
             for (at in places) save(Page.MAP, at, "map-${at.toInt()}")
-            for (page in Page.entries - Page.MAP) save(page, places[0], page.name.lowercase())
+            for (page in look.pages() - Page.MAP) save(page, places[0], page.name.lowercase())
         }
     }
 

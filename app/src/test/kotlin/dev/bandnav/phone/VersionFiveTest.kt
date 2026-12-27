@@ -25,7 +25,7 @@ class VersionFiveTest {
         assertFalse("its scripts know nothing of a forecast", saved.takesForecast)
         with(saved.look) {
             assertEquals(MapChoice.BOTH, map)
-            assertEquals(listOf(true, true, true, true, true, true), listOf(overview, ahead, trip, settings, vibration, forecast))
+            assertEquals(listOf(true, true, true, true, true, true, true), listOf(overview, turn, ahead, trip, settings, vibration, forecast))
             assertEquals(Gps.ALWAYS, gps)
             assertTrue("places are on for older routes too", places)
         }
@@ -40,11 +40,11 @@ class VersionFiveTest {
     }
 
     @Test fun everyCombinationOfScreens() {
-        for (bits in 0 until 16) {
-            val look = Look(overview = bits and 1 != 0, ahead = bits and 2 != 0, trip = bits and 4 != 0, settings = bits and 8 != 0)
+        for (bits in 0 until 32) {
+            val look = Look(overview = bits and 1 != 0, turn = bits and 2 != 0, ahead = bits and 4 != 0, trip = bits and 8 != 0, settings = bits and 16 != 0)
             assertEquals(Page.MAP, look.pages().first())
             assertEquals(1 + Integer.bitCount(bits), look.pages().size)
-            with(look.setup.screens) { assertEquals(bits, listOf(overview, ahead, trip, settings).foldRight(0) { on, n -> n * 2 + if (on) 1 else 0 }) }
+            with(look.setup.screens) { assertEquals(bits, listOf(overview, turn, ahead, trip, settings).foldRight(0) { on, n -> n * 2 + if (on) 1 else 0 }) }
         }
     }
 

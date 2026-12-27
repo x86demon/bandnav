@@ -44,8 +44,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import dev.bandnav.core.Invites
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
@@ -86,9 +89,15 @@ class MainActivity : ComponentActivity() {
     private fun receive(intent: Intent) {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         when (intent.action) {
-            Intent.ACTION_SEND -> model.open(stream(intent) ?: Uri.EMPTY)
-            Intent.ACTION_VIEW -> model.open(intent.data ?: Uri.EMPTY)
+            Intent.ACTION_SEND -> { val file = stream(intent); val text = intent.getStringExtra(Intent.EXTRA_TEXT); if (file == null && text != null) invitation(text) else model.open(file ?: Uri.EMPTY) }
+            Intent.ACTION_VIEW -> if (intent.scheme == "bandnav" || intent.scheme == "https") invitation(intent.dataString.orEmpty()) else model.open(intent.data ?: Uri.EMPTY)
         }
+    }
+
+    private fun invitation(text: String) {
+        val invite = Invites.read(text) ?: return say("There is no complete invitation here. Ask your friend for the link or the code again.")
+        if (model.app.hub.state.value.walk != null) return say("End the hike first, then open the invitation again.")
+        model.join(invite)
     }
 
     private fun stream(intent: Intent): Uri? = runCatching {
@@ -115,7 +124,7 @@ class MainActivity : ComponentActivity() {
                     try {
                         // The bytes that were checked are the ones written.
                         val face = app.routes.face(route).readBytes()
-                        FaceRules.problem(face) ?: run { contentResolver.openOutputStream(uri, "wt")!!.use { it.write(face) }; savingNote ?: "Saved" }
+                        FaceRules.problem(face, route.look.device) ?: run { contentResolver.openOutputStream(uri, "wt")!!.use { it.write(face) }; savingNote ?: "Saved" }
                     } catch (e: IOException) {
                         "The file could not be saved there."
                     }
@@ -130,10 +139,11 @@ class MainActivity : ComponentActivity() {
         // Without Gadgetbridge: the switch in Settings.
         var asking by rememberSaveable { mutableStateOf<List<Int>?>(null) }
         var last by rememberSaveable { mutableStateOf<List<Int>?>(null) }
-        fun direct(numbers: List<Int>) { last = numbers; model.direct.send(numbers.mapNotNull(app.routes::find).map { Parcel(it.number, it.name, app.routes.face(it), it.made) }) }
-        val nearby = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { asking?.let(::direct); asking = null } // a refusal is told there
+        fun direct(numbers: List<Int>) { last = numbers; model.direct.send(numbers.mapNotNull(app.routes::find).map { Parcel(it.number, it.name, app.routes.face(it), it.made, it.look.device) }) }
+        var granted by remember { mutableIntStateOf(0) }
+        val nearby = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { asking?.let(::direct); asking = null; granted++ } // a refusal is told there
         fun sendDirect(numbers: List<Int>) = when {
-            !app.bandKey.saved -> { say("Enter the key of the band first: Settings, Band key."); model.tab(Screen.SETTINGS) }
+            !app.bandKey.saved -> { say("Enter the key of the band first: Settings, Band or watch."); model.tab(Screen.SETTINGS) }
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED -> { asking = numbers; nearby.launch(Manifest.permission.BLUETOOTH_CONNECT) }
             else -> direct(numbers)
         }
@@ -144,12 +154,41 @@ class MainActivity : ComponentActivity() {
         fun link(to: Band?) { app.hub.connect(to); if (app.hub.current != null) HikeService.start(this) }
         val permits = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { link(linking) }
         fun connect(to: Band?) {
-            if (!app.bandKey.saved) { say("Enter the key of the band first: Settings, Band key."); return model.tab(Screen.SETTINGS) }
+            if (!app.bandKey.saved) { say("Enter the key of the band first: Settings, Band or watch."); return model.tab(Screen.SETTINGS) }
             val missing = listOfNotNull(
                 Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null,
             ).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
             if (missing.isEmpty()) link(to) else { linking = to; permits.launch(missing.toTypedArray()) }
         }
+        val usable = app.settings.direct && app.bandKey.saved
+        val paired = remember(model.stack, asking, granted) { try { app.bands.paired() } catch (e: SecurityException) { null } }
+        var setout by remember { mutableStateOf<Setout?>(null) }
+        fun allowed(name: String) = checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
+        fun setOut(s: Setout) {
+            app.hub.start(s.route.number, s.broadcast, s.demo, s.together)
+            model.inviting = s.together != null && model.invited?.first != s.route.number
+            val withBand = usable && allowed(Manifest.permission.BLUETOOTH_CONNECT)
+            if (withBand) {
+                val made = s.route.look.device
+                val right = paired.orEmpty().any { it.device == made }
+                // The connected one cannot show this route, and the right one is paired: change over.
+                if (right && app.hub.current?.device.let { it != null && it != made }) {
+                    app.hub.disconnect()
+                    lifecycleScope.launch { withTimeoutOrNull(10_000) { while (app.hub.current != null) delay(100) }; if (app.hub.state.value.walk != null) { app.hub.connect(); HikeService.start(this@MainActivity) } }
+                } else app.hub.connect()
+            }
+            if (withBand || allowed(Manifest.permission.ACCESS_FINE_LOCATION) || s.together != null && allowed(Manifest.permission.BLUETOOTH_ADVERTISE)) HikeService.start(this)
+            model.tab(Screen.HIKE)
+        }
+        val hikePermits = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { setout?.let(::setOut); setout = null }
+        fun startHike(s: Setout) {
+            model.ask(null)
+            val missing = listOfNotNull(
+                Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, if (usable) Manifest.permission.BLUETOOTH_CONNECT else null, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null,
+            ).plus(if (s.together != null) BleRadio.PERMISSIONS else emptyList()).filter { !allowed(it) }
+            if (missing.isEmpty()) setOut(s) else { setout = s; hikePermits.launch(missing.toTypedArray()) }
+        }
+        LaunchedEffect(band.walk == null) { if (band.walk == null) model.hiked() }
         LaunchedEffect(app.settings.direct) { if (!app.settings.direct) app.hub.disconnect() }
 
         // A kept watchface gets the weather of today first; one just built has it already.
@@ -159,10 +198,12 @@ class MainActivity : ComponentActivity() {
             savingNote = told
             create.launch(fileName(kept.name))
         }
+        var asked by rememberSaveable { mutableStateOf<Int?>(null) }
+        fun hand(kept: Saved) { if (Sender.send(this, app.routes.face(kept))) model.handedOver(kept) else noGadgetbridge = kept.number }
         fun send(route: Saved, fresh: Boolean = false, note: String? = null) = checked(listOf(route), fresh, "Sent", note) { all, told ->
             val kept = all.single()
             if (app.settings.direct) { told?.let(::say); sendDirect(listOf(kept.number)) }
-            else if (Sender.send(this, app.routes.face(kept))) { model.handedOver(kept); told?.let(::say) } else noGadgetbridge = kept.number
+            else { told?.let(::say); if (app.settings.sure(kept.look.device)) hand(kept) else asked = kept.number }
         }
         fun sendAll(routes: List<Saved>) = checked(routes, false, "Sent", null) { all, told -> told?.let(::say); sendDirect(all.map { it.number }) }
         fun choose() = pick.launch(arrayOf("application/gpx+xml", "application/gpx", "application/xml", "text/xml", "application/octet-stream", "text/plain"))
@@ -186,22 +227,39 @@ class MainActivity : ComponentActivity() {
             AnimatedContent(model.stack to model.editor, transitionSpec = {
                 val forward = targetState.first.size >= initialState.first.size
                 (fadeIn(tween(260)) + slideInHorizontally(tween(260)) { if (forward) it / 8 else -it / 8 }) togetherWith fadeOut(tween(160))
-            }, contentKey = { (stack, editor) -> stack.last() to editor.takeIf { stack.last() == Screen.NEW } }, label = "screen") { (stack, editor) ->
+            }, contentKey = { (stack, editor) -> stack.last() to editor.takeIf { stack.last() == Screen.NEW || stack.last() == Screen.JOIN } }, label = "screen") { (stack, editor) ->
                 when (stack.last()) {
-                    Screen.ROUTES -> RoutesScreen(routes, model.sent, jobs.values.toList(), app.routes, model.weather, band.takeIf { app.settings.direct }, BandActions(::connect, app.hub::disconnect), { app.places() }, ::choose, model::tab, RouteActions(
+                    Screen.ROUTES -> RoutesScreen(routes, model.sent, jobs.values.toList(), app.routes, model.weather, band.takeIf { app.settings.direct }, band.walk?.let { it.number to band.next }, BandActions(::connect, app.hub::disconnect), { app.places() }, ::choose, model::tab, RouteActions(
                         open = { model.open(it.number) }, send = { send(it) }, save = { save(it) },
-                        rename = { r, name -> background { app.routes.rename(r.number, cleanName(name)) } }, delete = { r -> background { app.routes.delete(r.number) } },
-                        weather = model::weatherFor, sendAll = ::sendAll,
+                        rename = { r, name -> background { app.routes.rename(r.number, cleanName(name)) } }, delete = { r -> if (band.walk?.number == r.number) app.hub.finish(); background { app.routes.delete(r.number) } },
+                        weather = model::weatherFor, sendAll = ::sendAll, hike = { if (band.walk?.number == it.number) model.tab(Screen.HIKE) else model.ask(it.number) },
                     ))
-                    Screen.NEW -> editor?.let { EditorScreen(it, jobs, app.regions, busy, model::back, ::choose, { finish { send(it.route, true, if (it.noWeather) noWeather("Sent") else null) } }, { finish(weather = false) { say("Saved in Routes") } }) }
+                    Screen.NEW -> editor?.let { EditorScreen(it, jobs, app.regions, busy, band, model::back, ::choose, { finish { send(it.route, true, if (it.noWeather) noWeather("Sent") else null) } }, { finish(weather = false) { say("Saved in Routes") } }) }
+                    Screen.JOIN -> editor?.let { JoinScreen(it, jobs, app.regions, busy, model::back) { finish(weather = false) { done -> model.joined(done.route.number) } } }
                     Screen.REGIONS -> RegionsScreen(app.regions, installed, jobs, model::tab) { model.go(Screen.BROWSE) }
                     Screen.BROWSE -> BrowseScreen(app.regions, installed, jobs, model::back)
-                    Screen.SETTINGS -> SettingsScreen(app.settings, app.keys, app.bandKey, { provider, key -> WeatherModel.testKey(app.weather(), provider, key) }, model::tab) { model.go(Screen.ABOUT) }
+                    Screen.SETTINGS -> SettingsScreen(app.settings, app.keys, app.bandKey, { provider, key -> WeatherModel.testKey(app.weather(), provider, key) }, band, paired, { nearby.launch(Manifest.permission.BLUETOOTH_CONNECT) }, model::tab) { model.go(Screen.ABOUT) }
                     Screen.ABOUT -> AboutScreen(model::back)
+                    Screen.HIKE -> band.walk?.let { walk ->
+                        routes.find { it.number == walk.number }?.let { route ->
+                            HikeScreen(band, walk, route, model.hikeMap(walk.number), app.faceFiles, app.settings, usable, HikeActions(
+                                app.hub::watch, app.hub::broadcast, ::connect, app.hub::finish, app.hub::play, app.hub::pause, { app.hub.skip(100) }, app.hub::demoSpeed,
+                            ), model.inviting, { model.inviting = it }, model::back)
+                        }
+                    }
                 }
             }
         }
-        DirectDialog(model.direct, ::connect) { model.direct.stop(); last?.let(::sendDirect) }
+        model.starting?.let(app.routes::find)?.let { StartSheet(it, app.settings, usable, model.invited?.takeIf { i -> i.first == it.number }?.second, { model.ask(null) }, ::startHike) }
+        DirectDialog(model.direct, ::connect, { model.direct.stop(); last?.let(::sendDirect) }, model::open) {
+            // The other band is let go first; then only bands of the right kind are asked.
+            model.direct.stop()
+            app.hub.disconnect()
+            lifecycleScope.launch { withTimeoutOrNull(10_000) { while (app.hub.current != null) delay(100) }; last?.let(::sendDirect) }
+        }
+        asked?.let(app.routes::find)?.let { kept ->
+            CheckDevice(kept.look.device, { asked = null }) { sure -> asked = null; if (sure) app.settings.trust(kept.look.device); hand(kept) }
+        }
         noGadgetbridge?.let { number ->
             AlertDialog(
                 { noGadgetbridge = null },
@@ -225,7 +283,7 @@ class MainActivity : ComponentActivity() {
                 val told = if (fresh) note else routes.map { model.app.freshForecast(it, verb) }.firstNotNullOfOrNull { it }
                 val kept = routes.map { model.app.routes.find(it.number) ?: it }
                 val problem = withContext(Dispatchers.IO) {
-                    kept.firstNotNullOfOrNull { r -> try { FaceRules.problem(model.app.routes.face(r).readBytes()) } catch (e: IOException) { FaceRules.DAMAGED } }
+                    kept.firstNotNullOfOrNull { r -> try { FaceRules.problem(model.app.routes.face(r).readBytes(), r.look.device) } catch (e: IOException) { FaceRules.DAMAGED } }
                 }
                 if (problem == null) then(kept, told) else say(problem)
             } finally {

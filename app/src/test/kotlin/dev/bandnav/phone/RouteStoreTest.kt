@@ -25,7 +25,12 @@ class RouteStoreTest {
         save(store, 167220001, "One")
         store.delete(167220001)
         assertEquals(167220001, RouteStore(dir).number(gpx(50.0)))
-        assertEquals(167220003, RouteStore(dir).number(gpx(52.0)))
+        // Another device gets a watchface of its own for the same route.
+        val watch = store.number(gpx(50.0), dev.bandnav.core.Device.WATCH_6)
+        assertEquals(167220003, watch)
+        assertEquals(watch, RouteStore(dir).number(gpx(50.0), dev.bandnav.core.Device.WATCH_6))
+        assertEquals(167220001, store.number(gpx(50.0)))
+        assertEquals(167220004, RouteStore(dir).number(gpx(52.0)))
     }
 
     @Test fun keepsRenamesAndDeletes() {

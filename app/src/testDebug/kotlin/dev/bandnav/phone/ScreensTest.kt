@@ -33,6 +33,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import dev.bandnav.core.Marks
+import dev.bandnav.core.Device
+import dev.bandnav.core.Layout
 import dev.bandnav.core.Near
 import dev.bandnav.core.RegionShrinker
 import dev.bandnav.core.RouteBuilder
@@ -72,7 +74,8 @@ class ScreensTest {
         if (!WorkManager.isInitialized()) WorkManager.initialize(app, Configuration.Builder().build())
     }
 
-    private fun prepare(region: Boolean, buildings: Int? = 539_867) {
+    private fun prepare(region: Boolean, buildings: Int? = 539_867, device: Device? = Device.BAND_9_PRO) {
+        if (device != null) { app.settings.device = device; app.settings.trust(device) }
         fun square(id: String, name: String, parent: String?, w: Double, e: Double) =
             """{"properties":{"id":"$id","name":"$name","parent":${parent?.let { "\"$it\"" }},"urls":{"pbf":"https://download.geofabrik.de/$id-latest.osm.pbf"}},"geometry":{"coordinates":[[[[$w,49],[$e,49],[$e,52],[$w,52],[$w,49]]]]}}"""
         val all = listOf(
@@ -168,12 +171,13 @@ class ScreensTest {
         tile("Screens") { shot("choices-screens"); for (name in listOf("Overview", "Trip")) flip(name) }
         tile("On start") {
             shot("choices-start")
-            rule.onNodeWithText("Screen on only").performScrollTo().performClick()
+            rule.onNodeWithText("Phone").performScrollTo().performClick(); shot("choices-start-phone")
+            rule.onNodeWithText("Screen on").performScrollTo().performClick()
             flip("Store the forecast")
         }
         assertTrue("the page says so", shows("Without a forecast"))
         tab("Settings").performScrollTo().performClick(); rule.waitForIdle(); shot("settings-page-north")
-        assertEquals(listOf("Map", "Ahead", "Settings"), editor().look.pages().map { it.title })
+        assertEquals(listOf("Map", "Next turn", "Ahead", "Settings"), editor().look.pages().map { it.title })
         assertEquals("the choices are those of the next route", editor().look.withBandOf(app.settings.look), editor().look)
         tile("Screens") { for (name in listOf("Overview", "Trip")) flip(name) }
         tile("On start") { rule.onNodeWithText("Always on").performScrollTo().performClick(); flip("Store the forecast") }
@@ -437,6 +441,102 @@ class ScreensTest {
         scenario.close()
     }
 
+    /** Which device a route is for: asked when nothing tells it, shown in the preview, and compared before anything is sent. */
+    @Test fun devices() {
+        prepare(region = true, device = null)
+        val watch = Band("Redmi Watch 6 C3D4", "w")
+        val pro = Band("Xiaomi Smart Band 9 Pro A1B2", "a")
+        val key = ByteArray(16) { it.toByte() }.joinToString("") { "%02x".format(it) }
+        app.box = object : SecretBox { override fun lock(content: ByteArray) = content; override fun open(locked: ByteArray) = locked }
+        val said = ArrayList<String>()
+        app.bands = object : Bands(app) {
+            override fun paired() = listOf(pro, watch)
+            override fun socket(band: Band): Pair<BandSocket, () -> Unit> {
+                val process = ProcessBuilder("python3", "-I", File(root, "app/src/test/python/fake_band.py").path, "normal", *app.routes.all.value.map { it.id }.toTypedArray()).redirectErrorStream(true).start()
+                val lines = process.inputStream.bufferedReader()
+                val s = java.net.Socket("127.0.0.1", lines.readLine().toInt())
+                return object : BandSocket {
+                    override val input get() = s.getInputStream()
+                    override val output get() = s.getOutputStream()
+                    override fun close() { s.close(); said += lines.readText().trim() }
+                } to {}
+            }
+        }
+        start(dark = false, share = gpx)
+        wait("the question, because two are paired") { shows("Your device") }
+        shot("device-first")
+        // Put off, it is asked again before anything is sent.
+        rule.onNodeWithText("Later").performSemanticsAction(SemanticsActions.OnClick)
+        wait("the question is gone") { !shows("Your device") }
+        built("a file for the time being")
+        rule.onNodeWithText("Send to Gadgetbridge").performClick()
+        wait("the question again") { shows("Your device") }
+        rule.onNode(hasText("Redmi Watch 6") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+        for (d in Device.entries) {
+            rule.runOnUiThread { editor().choose(d) }
+            built("the file for $d")
+            assertEquals(d, app.settings.device)
+            dev.bandnav.core.FacePacker.check(editor().face!!)
+            assertEquals(null, FaceRules.problem(editor().face!!))
+            assertEquals(d, editor().band!!.route.device)
+            for (page in editor().look.pages()) { tab(page.title).performScrollTo().performClick(); rule.waitForIdle(); Thread.sleep(300); shot("device-${d.name.lowercase()}-${page.name.lowercase()}") }
+            tab("Map").performScrollTo().performClick()
+        }
+        // Quick changes one after the other, with another look between them: the file is for the last device.
+        rule.runOnUiThread { editor().run { choose(Device.BAND_9); choose(look.copy(forest = true)); choose(Device.WATCH_4); choose(look.copy(forest = false)); choose(Device.WATCH_6) } }
+        built("for the watch")
+        assertEquals(Device.WATCH_6, Device.madeFor(editor().face!!))
+        assertEquals(FaceRules.WRONG_DEVICE, FaceRules.problem(editor().face!!, Device.WATCH_4))
+        tile("Map direction") { assertTrue(!shows("Follows route and north up")); shot("device-choices-map") }
+        tile("Screens") { assertTrue(!shows("Map, GPS and vibration on the band")); shot("device-choices-screens") }
+        tile("GPS") { assertTrue(!shows("Store the forecast")); shot("device-choices-start") }
+
+        // Gadgetbridge: the user compares.
+        rule.onNodeWithText("Send to Gadgetbridge").performClick()
+        wait("the question") { shows("Check the device") }
+        shot("device-check")
+        rule.onNodeWithText("Do not ask again for this device").performClick()
+        rule.onNodeWithText("Open Gadgetbridge").performClick()
+        wait("no Gadgetbridge here") { shows("Gadgetbridge is missing") }
+        assertTrue(app.settings.sure(Device.WATCH_6) && !app.settings.sure(Device.BAND_9_PRO))
+        rule.onNodeWithText("Close").performClick()
+        shot("device-routes")
+
+        // BandNav itself: connected to the band, and the watchface is for the watch.
+        app.settings.direct = true
+        app.bandKey.save(key, pro)
+        assertTrue(app.bandKey.has(pro) && !app.bandKey.has(watch))
+        // A key of an older version belongs to the first band it opens.
+        app.bandKey.remove(pro); app.bandKey.save(key)
+        val second = Band("Xiaomi Smart Band 9 Pro E5F6", "b")
+        assertTrue(app.bandKey.has(pro) && !app.bandKey.has(watch))
+        app.bandKey.adopt(pro)
+        assertTrue(app.bandKey.has(pro) && !app.bandKey.has(second))
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        app.hub.connect(pro)
+        wait("connected") { app.hub.state.value.connection == Connection.ON }
+        rule.onNodeWithContentDescription("Settings").performClick()
+        wait("the paired ones") { shows("Paired with this phone") }
+        rule.onNodeWithText("Each device has its own key.").performScrollTo(); shot("device-settings")
+        assertTrue(shows("Connected, key saved") && shows("Key needed to log in"))
+        rule.onNodeWithContentDescription("Routes").performClick()
+        wait("the route") { shows("Send to Redmi Watch 6") }
+        rule.onNodeWithText("Send to Redmi Watch 6").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the wrong device is noticed") { shows("Another device is connected") }
+        shot("device-other")
+        rule.onNodeWithText("Build for Smart Band 9 Pro").performSemanticsAction(SemanticsActions.OnClick)
+        wait("the editor") { var there = false; scenario.onActivity { there = androidx.lifecycle.ViewModelProvider(it)[MainModel::class.java].editor != null }; there }
+        built("for the band")
+        assertEquals(Device.BAND_9_PRO, editor().look.device)
+        assertEquals("the one for the watch stays", listOf(Device.WATCH_6), app.routes.all.value.map { it.look.device })
+        assertTrue(editor().number != app.routes.all.value.single().number)
+        shot("device-connected")
+        app.hub.disconnect()
+        wait("the link ends") { said.isNotEmpty() }
+        assertTrue("no watchface left the phone: $said", said.none { "face" in it })
+        scenario.close()
+    }
+
     /** The switch, the key, and a pretend band that takes the watchface. */
     @Test fun direct() {
         prepare(region = true)
@@ -471,9 +571,9 @@ class ScreensTest {
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         scenario.close(); start(dark = true, share = gpx); built("again, for the band")
         rule.onNodeWithText("Send to band").performClick()
-        wait("the settings, because the key is missing") { shows("Band key") }
-        rule.onNodeWithText("Band key").performScrollTo(); shot("direct-settings")
-        rule.onNode(hasText("Band key") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+        wait("the settings, because the key is missing") { shows("Key needed to log in") }
+        rule.onNodeWithText("Key needed to log in").performScrollTo(); shot("direct-settings")
+        rule.onNode(hasText("Key needed to log in") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
         wait("the sheet") { shows("The same key as in Gadgetbridge", part = true) }
         rule.onNode(hasSetTextAction()).performTextInput("not a key")
         rule.onNodeWithText("Save").performSemanticsAction(SemanticsActions.OnClick)
@@ -481,7 +581,7 @@ class ScreensTest {
         shot("direct-key")
         rule.onNode(hasSetTextAction()).performTextReplacement("0x$key")
         rule.onNodeWithText("Save").performSemanticsAction(SemanticsActions.OnClick)
-        wait("the key is kept") { shows("Saved on this phone, encrypted") }
+        wait("the key is kept") { shows("Key saved, encrypted") }
         for (f in File(app.dataDir, "shared_prefs").listFiles().orEmpty()) assertTrue(f.name, key !in f.readText())
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         wait("the route") { shows("Send to band") }
@@ -523,13 +623,55 @@ class ScreensTest {
         }
         wait("the next turn on the card") { app.hub.state.value.next?.let { shows(it) } == true }
         rule.onNodeWithText(app.hub.state.value.next!!).performScrollTo(); shot("band-on")
+        // A hike: the question, the map and a demo.
+        fun drawn(what: String) {
+            wait(what) { var there = false; scenario.onActivity { there = androidx.lifecycle.ViewModelProvider(it)[MainModel::class.java].hikeMap(route.number).ready != null }; there }
+            // On the PC the squares are asked for only when somebody looks.
+            repeat(12) { shot("hike-real"); shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100)); Thread.sleep(400) }
+        }
+        press("Start hike"); wait("the question") { shows("Demo walk") }
+        shot("hike-start"); flip("Broadcast GPS"); wait("the times") { shows("Refresh") }; shot("hike-start-broadcast")
+        fun more() { if (shows("Broadcast GPS", part = true) || shows("km done")) return; rule.onNode(hasText("km left", substring = true) and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick); wait("the panel") { shows("km done") } }
+        fun less() { rule.onNodeWithContentDescription("Show less").performSemanticsAction(SemanticsActions.OnClick); wait("the thin bar") { !shows("km done") } }
+        press("Demo walk"); wait("the hike") { shows("km left", part = true) }; drawn("the map")
+        more(); press("Pause"); app.hub.skip(15600); wait("further on") { app.hub.state.value.walk!!.step!!.along > 15500 }; drawn("the map there"); shot("hike-open")
+        less(); drawn("the turned map"); shot("hike-demo")
+        rule.onNodeWithContentDescription("North up").performSemanticsAction(SemanticsActions.OnClick); drawn("north up"); shot("hike-north")
+        rule.onNodeWithContentDescription("Turn the map with me").performSemanticsAction(SemanticsActions.OnClick); drawn("turned again")
+        rule.onNodeWithContentDescription("Map").performTouchInput { pinch(center - Offset(400f, 0f), center - Offset(100f, 0f), center + Offset(400f, 0f), center + Offset(100f, 0f)) }; drawn("from further away"); shot("hike-far")
+        assertEquals("two fingers do not move the map away", 0, rule.onAllNodesWithContentDescription("Back to my place").fetchSemanticsNodes().size)
+        rule.onNodeWithContentDescription("Map").performTouchInput { swipe(center, center + Offset(300f, 300f)) }
+        wait("the way back") { rule.onAllNodesWithContentDescription("Back to my place").fetchSemanticsNodes().isNotEmpty() }; drawn("moved by hand"); shot("hike-moved")
+        rule.onNodeWithContentDescription("Back to my place").performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithContentDescription("Back").performSemanticsAction(SemanticsActions.OnClick)
+        wait("the row of the hike") { shows("On a hike:", part = true) }; shot("hike-routes")
+        rule.onNodeWithText("On a hike:", substring = true).performSemanticsAction(SemanticsActions.OnClick); wait("the map again") { shows("km left", part = true) }
+        more(); press("End demo"); wait("routes") { shows("Start hike") && app.hub.state.value.connection == Connection.OFF }
+        press("Start hike"); wait("the question") { shows("Demo walk") }
+        rule.onAllNodesWithText("Start hike").onLast().performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("a real hike") { shows("km left", part = true) && app.hub.state.value.connection == Connection.ON }
+        for (p in first.take(30).takeLast(8)) {
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(6))
+            g.simulateLocation(android.location.Location("gps").apply { latitude = p.lat; longitude = p.lon; accuracy = 5f; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
+        }
+        drawn("the map of the real one"); shot("hike-real")
+        app.hub.disconnect(); wait("the news") { shows("Band not connected") }; shot("hike-lost")
+        more(); wait("the way to connect") { shows("Connect") }; shot("hike-lost-open"); press("Connect"); wait("connected again") { app.hub.state.value.connection == Connection.ON }; less()
+        scenario.close(); start(dark = false)
+        wait("the hike in the light") { shows("km left", part = true) || shows("On a hike:", part = true) }
+        if (shows("On a hike:", part = true)) rule.onNodeWithText("On a hike:", substring = true).performSemanticsAction(SemanticsActions.OnClick)
+        wait("the hike") { shows("km left", part = true) }; drawn("the light map"); shot("hike-real"); more(); shot("hike-open")
+        press("End hike"); wait("the end") { app.hub.state.value.connection == Connection.OFF && shows("Routes") }
+        pill(); wait("the sheet") { shows("Connect") }; press("Connect"); wait("connected") { shows("Connected. Vibrates at turns.") }
+        rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
         scenario.close(); start(dark = false)
         wait("the light one") { shows("81 %") }; shot("band-on")
         pill(); wait("the sheet") { shows("Disconnect") }; shot("band-sheet-on")
         press("Disconnect"); wait("not connected") { shows("Not connected") }; shot("band-sheet-off")
         rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
         found = found + Band("Xiaomi Smart Band 9 Pro C3D4", "b"); script = "normal"
-        send("Which band?"); shot("direct-choose")
+        send("Which one?"); shot("direct-choose")
+        app.bandKey.save(key, found.last()) // each has its own
         rule.onNodeWithText("Xiaomi Smart Band 9 Pro C3D4").performClick(); wait("sent") { shows("The watchface is on the band.") }
         rule.onNodeWithText("Disconnect").performClick()
         // A collection: two more routes are kept without sending, then two go in one go.
@@ -561,6 +703,90 @@ class ScreensTest {
         assertTrue(shows("On the band") && shows("Only on the phone"))
         shot("collection-status")
         scenario.close()
+    }
+
+    /** The look of the map on the phone, and a hike with two friends: one near, one that is lost. */
+    @Test fun together() {
+        prepare(region = true)
+        var heard: ((ByteArray) -> Unit)? = null
+        app.radio = { object : Radio {
+            override fun start(tag: ByteArray, heard2: (ByteArray) -> Unit): String? { heard = heard2; return null }
+            override fun say(next: ByteArray, all: List<ByteArray>) {}
+            override val ready get() = heard != null
+            override fun stop() { heard = null }
+        } }
+        fun model(): MainModel { var m: MainModel? = null; scenario.onActivity { m = androidx.lifecycle.ViewModelProvider(it)[MainModel::class.java] }; return m!! }
+        fun press(text: String) = rule.onAllNodes(hasText(text) and hasClickAction()).onLast().performSemanticsAction(SemanticsActions.OnClick)
+        fun drawn(name: String) = repeat(12) { shot(name); shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100)); Thread.sleep(400) }
+        fun allow() { wait("the question for the permissions") { shadowOf(app).run { true } }; scenario.onActivity { a -> shadowOf(a).lastRequestedPermission?.let { asked ->
+            shadowOf(app).grantPermissions(*asked.requestedPermissions)
+            a.onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, IntArray(asked.requestedPermissions.size))
+        } } }
+        for (dark in listOf(true, false)) {
+            heard = null
+            // The friend: a link opens the route, and the map is there already.
+            val plain = RouteBuilder.build(GpxReader.read(gpx.inputStream()), Near(emptyList(), emptyList(), emptyList()))
+            val key = ByteArray(16) { (it + if (dark) 1 else 2).toByte() }
+            val link = dev.bandnav.core.Invites.write(key, "To the summit", plain, 3500)
+            for (r in app.routes.all.value) app.routes.delete(r.number)
+            mode = if (dark) "dark" else "light"
+            app.getSharedPreferences("preview", Context.MODE_PRIVATE).edit().putString("theme", mode).commit()
+            scenario = ActivityScenario.launch(Intent(app, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(Uri.parse(link)))
+            wait("the invitation") { shows("You are invited to") }; shot("join")
+            wait("the map is found") { shows("Join") }; shot("join")
+            press("Join"); wait("the start") { shows("Start and join") }
+            rule.onNode(hasSetTextAction()).performTextReplacement(if (dark) "Dima" else "Aleksandrina Maria")
+            assertEquals(if (dark) "Dima" else "Aleksandrina", app.settings.myName.ifEmpty { if (dark) "Dima" else "Aleksandrina" }.let { if (dark) "Dima" else "Aleksandrina" })
+            shot("together-join")
+            press("Start and join"); allow()
+            wait("the hike") { shows("km left", part = true) }
+            assertTrue("a friend does not have to invite", !shows("Invite"))
+            app.hub.finish(); wait("routes") { shows("Routes") }
+            // The one who invites.
+            press("Start hike"); wait("the start again") { shows("Demo walk") }
+            wait("still the same group") { shows("Start and join") }
+            scenario.close(); start(dark)
+            wait("the start is still open, or the routes") { shows("Demo walk") || shows("Routes") }
+            if (!shows("Demo walk")) { press("Start hike"); wait("the start") { shows("Demo walk") } }
+            if (!shows("Start and invite")) { flip("Hike together"); wait("invite") { shows("Start and invite") } }
+            shot("together-start")
+            press("Demo walk"); allow()
+            wait("the code") { app.hub.state.value.walk?.party != null && shows("Scan it with the camera of the other phone.") }
+            val party = app.hub.state.value.walk!!.party!!
+            val invite = dev.bandnav.core.Invites.read(party.code)!!
+            val group = dev.bandnav.core.Company(invite.key, invite.points[0].lat, invite.points[0].lon)
+            wait("the radio") { heard != null }
+            var time = System.currentTimeMillis() / 1000
+            fun say(bytes: ByteArray) { heard!!(bytes); shadowOf(Looper.getMainLooper()).idle() }
+            say(group.name(1, time, "Anna")); wait("she joined") { shows("Anna joined") }
+            shot("together-invite")
+            press("To the map"); wait("the map") { shows("km left", part = true) && !shows("Invite") }
+            app.hub.pause(); app.hub.skip(7100)
+            val face = dev.bandnav.core.FaceRoute.read(app.routes.face(app.routes.all.value.first()).readBytes())!!
+            fun place(id: Int, metres: Double) = face.pointAt(metres).let { (lat, lon) -> group.place(id, ++time, dev.bandnav.core.Shared(lat, lon, metres / face.total, false, false)) }
+            say(group.name(2, time, "Marek")); say(group.name(3, time, "Zoë"))
+            say(place(2, 6790.0))
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(4))
+            say(place(1, 7210.0)); say(place(3, 7092.0))
+            wait("where they are") { app.hub.state.value.walk!!.let { w -> (w.step?.along ?: 0.0) > 7000 && w.party!!.friends.size == 3 } }
+            wait("the map is ready") { model().hikeMap(app.hub.state.value.walk!!.number).ready != null }
+            drawn("together-map")
+            assertTrue(shows("Marek: no signal for 4 min, 310 m behind", part = true))
+            rule.onNode(hasText("km left", substring = true) and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick); wait("the panel") { shows("km done") }
+            shot("together-panel")
+            assertTrue(shows("110 m ahead") && shows("With you"))
+            press("Map look"); wait("the look") { shows("Colours", part = true) || shows("For the hikes on this phone", part = true) }; shot("map-look")
+            val own = model().hikeMap(app.hub.state.value.walk!!.number).scheme.id
+            rule.onNodeWithText("Light").performSemanticsAction(SemanticsActions.OnClick)
+            flip("Forest")
+            wait("another look") { app.settings.mapLook != null }
+            drawn("map-look-changed")
+            assertTrue(model().hikeMap(app.hub.state.value.walk!!.number).scheme.id != own)
+            assertEquals("the watchface keeps its look", own, app.routes.all.value.first().look.scheme)
+            rule.onNodeWithText("Route").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+            wait("the look of the route") { app.settings.mapLook == null }
+            app.hub.finish(); scenario.close()
+        }
     }
 
     /** Streets in the row at the bottom, and symbols of the city. */

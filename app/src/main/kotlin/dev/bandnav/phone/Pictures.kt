@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Typeface
 import dev.bandnav.core.Base
 import dev.bandnav.core.Drawing
 import dev.bandnav.core.FaceAssets
@@ -13,7 +14,8 @@ import dev.bandnav.core.IndexedPng
 import dev.bandnav.core.Layers
 import dev.bandnav.core.MapDrawing
 import dev.bandnav.core.Near
-import dev.bandnav.core.Overview
+import dev.bandnav.core.Pen
+import dev.bandnav.core.Picture
 import dev.bandnav.core.Rasteriser
 import dev.bandnav.core.RouteModel
 import dev.bandnav.core.Scheme
@@ -59,9 +61,24 @@ object AndroidRasteriser : Rasteriser {
     }
 }
 
+/** For a device that cannot write: the letters of the phone as pictures. */
+object AndroidPen : Pen {
+    private fun paint(size: Int) = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { typeface = Typeface.create("sans-serif", Typeface.NORMAL); textSize = size.toFloat() }
+
+    override fun read(png: ByteArray): Picture = BitmapFactory.decodeByteArray(png, 0, png.size).let { b -> pixels(b) }
+    override fun width(text: String, size: Int): Float = paint(size).measureText(text)
+    override fun write(text: String, size: Int, colour: Int, w: Int, h: Int, base: Int): Picture {
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).drawText(text, 1f, base.toFloat(), paint(size).apply { color = colour })
+        return pixels(bitmap)
+    }
+
+    private fun pixels(b: Bitmap) = Picture(b.width, b.height, IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height); b.recycle() })
+}
+
 /** The scripts and icons of the watchface, and the icons as pictures for the drawn band. */
 class FaceFiles(private val assets: AssetManager) {
-    val all: FaceAssets by lazy { FaceAssets(files("lua"), Base.entries.associateWith { files("icons/${it.name.lowercase()}") }) }
+    val all: FaceAssets by lazy { FaceAssets(files("lua"), Base.entries.associateWith { files("icons/${it.name.lowercase()}") }, files("compact"), files("letters")) }
     private val icons = ConcurrentHashMap<Pair<Base, String>, Bitmap>()
 
     fun icon(base: Base, name: String): Bitmap = icons.getOrPut(base to name) {
@@ -75,7 +92,7 @@ class FaceFiles(private val assets: AssetManager) {
 /** The pictures of one route in one look, made when they are needed. They pass through the same PNG as those for the band. */
 class LookPictures(val route: RouteModel, near: Near, val scheme: Scheme, val look: Look) {
     private val map = MapDrawing.map(route, near, scheme, look.layers)
-    val overview: Bitmap = png(MapDrawing.overview(route, near, scheme, look.layers), 0, 0, Overview.W, Overview.H, 128)
+    val overview: Bitmap = png(MapDrawing.overview(route, near, scheme, look.layers), 0, 0, route.overview.w, route.overview.h, 128)
     private val tileCount = AtomicInteger()
     private val tileBytes = AtomicLong()
     /** Bytes of a tile on average, of those drawn so far. */
@@ -95,8 +112,6 @@ class LookPictures(val route: RouteModel, near: Near, val scheme: Scheme, val lo
 
     companion object {
         const val SIZE = TileGrid.TILE
-        const val BAND_W = 336
-        const val BAND_H = 480
 
         /** A part of the map around a place, for the row of colour schemes. */
         fun cut(route: RouteModel, near: Near, scheme: Scheme, layers: Layers, at: Double, w: Int, h: Int): Bitmap {

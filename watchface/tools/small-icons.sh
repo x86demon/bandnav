@@ -45,4 +45,20 @@ big sn "<path d='M22,1.8 L30,22 H14 Z' fill='#FF3B30' stroke='none'/><path d='M2
 big sg "<circle cx='22' cy='22' r='12'/><circle cx='22' cy='22' r='4.4' fill='$W' stroke='none'/><path d='M22,2 V9 M22,35 V42 M2,22 H9 M35,22 H42'/>"
 big sv "$phone<path d='M8.8,14 V30 M35.2,14 V30 M3,18.5 V25.5 M41,18.5 V25.5'/>"
 big so "$phone<path d='M5,39 L39,5' stroke='$P' stroke-width='11'/><path d='M5,39 L39,5'/>"
-for f in "$OUT"/{o,q,j}[0-9]*.png "$OUT"/[xy][cporsltfw].png "$OUT"/z{0,90,180,270}.png "$OUT"/s{a,n,g,v,o}.png; do magick "$f" -depth 8 "PNG32:$f"; done
+# The phone sends the place: on the settings, and in the top line green, amber when it is silent, grey before the first place.
+big sp "<rect x='14.5' y='11' width='15' height='29' rx='4'/><path d='M14,6.5 Q22,0.5 30,6.5'/>"
+for k in "cg #35D07F #0A7A3C" "cy #FFB300 #A85400" "cs #9AA0AA #5B626E"; do
+  set -- $k; if [ "$W" = '#FFFFFF' ]; then c="$2"; else c="$3"; fi
+  draw "$1" <<< "<svg xmlns='http://www.w3.org/2000/svg' width='22' height='22' fill='none' stroke='$c' stroke-width='2.4' stroke-linecap='round'><rect x='5' y='1.500' width='12' height='19' rx='3'/><path d='M9.500,16.500 H12.500'/></svg>"
+done
+for f in "$OUT"/{o,q,j}[0-9]*.png "$OUT"/[xy][cporsltfw].png "$OUT"/z{0,90,180,270}.png "$OUT"/s{a,n,g,v,o,p}.png "$OUT"/c{g,y,s}.png; do magick "$f" -depth 8 "PNG32:$f"; done
+# Large arrows for the screen Next turn, with the numbers of the small ones.
+turn() { draw "h$1" <<< "<svg xmlns='http://www.w3.org/2000/svg' width='128' height='128' fill='none' stroke='$W' stroke-width='19' stroke-linejoin='round'>$2</svg>"; }
+flip() { echo "<g transform='translate(128,0) scale(-1,1)'>$1</g>"; }
+right="<path d='M34,120 V66 Q34,46 54,46 H82'/><path d='M78,10 L122,46 L78,82 Z' fill='$W' stroke='none'/>"
+bear="<path d='M42,120 V84 Q42,74 49,67 L82,34'/><path d='M112,8 L104,66 L54,16 Z' fill='$W' stroke='none'/>"
+back="<path d='M30,120 V48 Q30,18 60,18 Q90,18 90,48 V78'/><path d='M54,74 H126 L90,118 Z' fill='$W' stroke='none'/>"
+turn 1 "<path d='M64,120 V48'/><path d='M64,6 L102,54 H26 Z' fill='$W' stroke='none'/>"
+turn 2 "$(flip "$right")"; turn 3 "$right"; turn 4 "$(flip "$bear")"; turn 5 "$bear"; turn 8 "$(flip "$back")"; turn 9 "$back"
+turn 14 "<path d='M36,10 V120' stroke-width='11'/><path d='M36,12 L112,42 L36,72 Z' fill='$W' stroke='none'/>"
+for f in "$OUT"/h[0-9]*.png; do magick "$f" -depth 8 "PNG32:$f"; done

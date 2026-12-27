@@ -37,24 +37,26 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.bandnav.core.Device
 import dev.bandnav.core.Gps
 
 /** Where the key of the band is entered. A saved key is never shown again. */
 @Composable
-fun BandKeySheet(key: BandKey, close: () -> Unit) {
+fun BandKeySheet(key: BandKey, band: Band?, close: () -> Unit) {
     // Not saved with the state of the screen.
     var text by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
-    ChoiceSheet("Band key", close, button = if (text.isEmpty()) "Done" else "Save", done = { if (text.isEmpty() || key.save(text)) close() else wrong = true }) {
+    val saved = if (band == null) key.saved else key.has(band)
+    ChoiceSheet(band?.let { "Key of ${it.device?.short ?: it.name} ${it.tail}" } ?: "Band key", close, button = if (text.isEmpty()) "Done" else "Save", done = { if (text.isEmpty() || key.save(text, band)) close() else wrong = true }) {
         Column(Modifier.padding(horizontal = 22.dp), Arrangement.spacedBy(12.dp)) {
             Text("The same key as in Gadgetbridge: 32 digits and letters. It is stored encrypted on this phone and is used only to log in to the band.", color = hues.muted)
-            if (key.saved) Note(Icons.check, "A key is saved. Enter another one to replace it.", hues.tint)
+            if (saved) Note(Icons.check, "A key is saved. Enter another one to replace it.", hues.tint)
             OutlinedTextField(
                 text, { text = it.take(80); wrong = false }, Modifier.fillMaxWidth(), singleLine = true, textStyle = Type.body, shape = RoundedCornerShape(16.dp), label = { Text("Key") }, isError = wrong,
                 visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
             )
             if (wrong) Text("This is not a band key. It has 32 characters: 0-9 and a-f.", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = hues.alert, style = Type.small)
-            if (key.saved) QuietButton("Remove the key", Icons.trash, Modifier.fillMaxWidth(), hues.alert) { key.remove() }
+            if (saved) QuietButton("Remove the key", Icons.trash, Modifier.fillMaxWidth(), hues.alert) { key.remove(band) }
         }
     }
 }
@@ -101,8 +103,9 @@ fun BandSheet(band: BandState, routes: List<Saved>, actions: BandActions, close:
                 }
             }
             band.problem?.let { Note(Icons.warning, it, h.alert) }
-            if (route?.look?.gps == Gps.SCREEN && band.connection != Connection.OFF) Note(Icons.info, "On the band, set GPS to \"Always on\". Otherwise it needs half a minute to find itself before it can vibrate.")
+            if (route?.look?.source == Gps.SCREEN && band.connection != Connection.OFF) Note(Icons.info, "On the band, set GPS to \"Always on\". Otherwise it needs half a minute to find itself before it can vibrate.")
         }
+        if (band.connection == Connection.ON && band.walk == null && route?.look?.source == Gps.PHONE) Note(Icons.info, "This watchface waits for the GPS of the phone. Start the hike with Broadcast GPS${if (route.look.device.gps) ", or set GPS on the band to \"Always on\"" else ""}.")
         if (facts != null) {
             val old = band.connection != Connection.ON
             val time = at(facts.at).replaceFirstChar { it.uppercase() }
@@ -132,8 +135,12 @@ private fun Fact(title: String, value: String, text: String) = Row(Modifier.fill
 
 /** Progress and result of sending without Gadgetbridge. */
 @Composable
-fun DirectDialog(sender: DirectSender, stay: (Band) -> Unit, retry: () -> Unit) {
+fun DirectDialog(sender: DirectSender, stay: (Band) -> Unit, retry: () -> Unit, build: (Int, Device) -> Unit, other: () -> Unit) {
     val state = sender.state ?: return
+    if (state is DirectSender.State.Other) {
+        val one = state.parcels.singleOrNull()
+        return OtherDevice(state.parcels.first().device, state.band, sender::stop, one?.let { p -> { sender.stop(); state.band.device?.let { build(p.number, it) } } }, other)
+    }
     @Composable fun button(text: String, action: () -> Unit) = TextButton(action) { Text(text, style = Type.strong) }
     if (state is DirectSender.State.Sending) {
         val window = LocalActivity.current?.window
@@ -154,7 +161,8 @@ fun DirectDialog(sender: DirectSender, stay: (Band) -> Unit, retry: () -> Unit) 
         dismissButton = { if (state is DirectSender.State.Failed) button("Close", sender::stop) else if (state is DirectSender.State.Done && !state.staying) button("Disconnect", sender::stop) },
         title = {
             Text(when (state) {
-                is DirectSender.State.Choose -> "Which band?"
+                is DirectSender.State.Choose -> "Which one?"
+                is DirectSender.State.Other -> ""
                 is DirectSender.State.Sending -> "Sending to the band"
                 is DirectSender.State.Done -> "On the band"
                 is DirectSender.State.Failed -> "Not sent"
@@ -165,6 +173,7 @@ fun DirectDialog(sender: DirectSender, stay: (Band) -> Unit, retry: () -> Unit) 
                 is DirectSender.State.Choose -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (b in state.bands) QuietButton(b.name, Icons.band, Modifier.fillMaxWidth()) { sender.send(state.parcels, b) }
                 }
+                is DirectSender.State.Other -> {}
                 is DirectSender.State.Sending -> Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     state.which?.let { Text(it, style = Type.strong) }
                     Text(if (state.share == null) "Connecting. Keep the band near the phone." else "${(state.share * 100).toInt()} %. Keep the band near the phone and BandNav open.")
@@ -173,6 +182,7 @@ fun DirectDialog(sender: DirectSender, stay: (Band) -> Unit, retry: () -> Unit) 
                 }
                 is DirectSender.State.Done -> Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text(if (state.count > 1) "${state.count} watchfaces are on the band. Choose one there." else if (state.chosen) "The watchface is on the band." else "The watchface was sent. Choose it on the band.")
+                    if (state.left.isNotEmpty()) Note(Icons.info, "Not sent, made for another device: ${state.left.joinToString()}.")
                     if (!state.staying) Text("Stay connected to feel turns while its screen is dark. Without it the band navigates alone, and other apps can use it.")
                     Text(state.about, color = hues.muted, style = Type.small)
                 }
@@ -181,4 +191,13 @@ fun DirectDialog(sender: DirectSender, stay: (Band) -> Unit, retry: () -> Unit) 
         },
         shape = RoundedCornerShape(28.dp), containerColor = hues.card,
     )
+}
+
+/** Why there is no link, short enough for the panel; the sheet of the band has the whole text. */
+internal fun reason(problem: String) = when {
+    problem.startsWith("No link") -> "Another app may be using it"
+    problem == BandHub.NO_BAND -> "Not paired, or Bluetooth is off"
+    problem == BandHub.NO_PERMISSION -> "Nearby devices is not allowed"
+    problem.startsWith("The band stopped") -> "It stopped answering"
+    else -> problem
 }

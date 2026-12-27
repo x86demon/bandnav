@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="join_hike">Join a hike</string>
     <string name="make_watchface">Make a watchface</string>
     <color name="pine">#173D2E</color>
     <color name="ground">#F4EEE1</color>

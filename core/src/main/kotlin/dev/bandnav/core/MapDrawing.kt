@@ -1,16 +1,41 @@
 package dev.bandnav.core
 
+import kotlin.math.ceil
+
 /** Turns the route and its surroundings into pictures. Order and widths are those of watchface/tools/route.py. */
 public object MapDrawing {
     private val HIDDEN = setOf("service", "proposed", "construction")
     private val PATHS = setOf("path", "footway", "steps", "bridleway", "cycleway")
     private val MAIN = setOf("motorway", "trunk", "primary", "secondary", "tertiary")
+    private const val AROUND = 1000.0 // metres
     private const val START = 0xFF22C55E.toInt()
 
     /** The large map that is cut into tiles. */
     public fun map(route: RouteModel, near: Near, scheme: Scheme, layers: Layers): Drawing {
         val grid = route.tiles
-        val out = Canvas(route, scheme, grid.left, grid.top, grid.mpp, grid.cols * TileGrid.TILE, grid.rows * TileGrid.TILE)
+        return near(Canvas(route, scheme, grid.left, grid.top, grid.mpp, grid.cols * TileGrid.TILE, grid.rows * TileGrid.TILE), route, near, scheme, layers)
+    }
+
+    /** What a map of the route covers: metres east and north of its first point. */
+    public class Area(public val left: Double, public val top: Double, public val width: Double, public val height: Double)
+
+    public fun area(route: RouteModel): Area {
+        val points = route.path.points
+        val left = points.minOf { it.x } - AROUND
+        val top = points.maxOf { it.y } + AROUND
+        return Area(left, top, points.maxOf { it.x } + AROUND - left, top - (points.minOf { it.y } - AROUND))
+    }
+
+    /** The map for a phone: the area in one scale. unit is the size of a thin line; far leaves out what would only be dust. */
+    public fun phone(route: RouteModel, near: Near, scheme: Scheme, layers: Layers, mpp: Double, unit: Float, far: Boolean): Drawing {
+        val area = area(route)
+        val width = ceil(area.width / mpp).toInt()
+        val height = ceil(area.height / mpp).toInt()
+        return if (far) far(Canvas(route, scheme, area.left, area.top, mpp, width, height), route, near, scheme, layers, unit)
+        else near(Canvas(route, scheme, area.left, area.top, mpp, width, height, unit), route, near, scheme, layers)
+    }
+
+    private fun near(out: Canvas, route: RouteModel, near: Near, scheme: Scheme, layers: Layers): Drawing {
         if (layers.forest) out.forests(near)
         if (layers.buildings) out.buildings(near)
         if (layers.streams) for (w in near.water) out.line(route.ground.pos(w.line), scheme.water)
@@ -27,7 +52,7 @@ public object MapDrawing {
     /** The whole route in one picture. Buildings would only be dust in it. */
     public fun overview(route: RouteModel, near: Near, scheme: Scheme, layers: Layers): Drawing {
         val view = route.overview
-        val out = Canvas(route, scheme, view.left, view.top, view.mpp, Overview.W, Overview.H)
+        val out = Canvas(route, scheme, view.left, view.top, view.mpp, view.w, view.h)
         if (layers.forest) out.forests(near)
         if (layers.streams) for (w in near.water) out.line(route.ground.pos(w.line), scheme.water.colour, 1.2f)
         // At this width there is no room for a casing: a white road on a pale map has to take the colour of its edge.
@@ -50,7 +75,10 @@ public object MapDrawing {
         val north = points.maxOf { it.y }
         val room = 26 * unit
         val mpp = maxOf((east - west) / (width - 2 * room), (north - south) / (height - 2 * room), 1.0)
-        val out = Canvas(route, scheme, (west + east) / 2 - mpp * width / 2, (north + south) / 2 + mpp * height / 2, mpp, width, height)
+        return far(Canvas(route, scheme, (west + east) / 2 - mpp * width / 2, (north + south) / 2 + mpp * height / 2, mpp, width, height), route, near, scheme, layers, unit)
+    }
+
+    private fun far(out: Canvas, route: RouteModel, near: Near, scheme: Scheme, layers: Layers, unit: Float): Drawing {
         if (layers.forest) out.forests(near)
         if (layers.streams) for (w in near.water) out.line(route.ground.pos(w.line), scheme.water.colour, unit)
         for (w in near.ways) look(w.highway, scheme)?.let { look ->
@@ -58,14 +86,14 @@ public object MapDrawing {
             out.line(route.ground.pos(w.line), colour, if (w.highway in MAIN) 2 * unit else unit)
         }
         out.route(5.5f * unit, 3.5f * unit, whiteEdge = false)
-        for (end in listOf(points.first(), points.last())) out.dot(end, 5 * unit, scheme.edge, 3 * unit, scheme.dot)
+        for (end in listOf(route.path.points.first(), route.path.points.last())) out.dot(end, 5 * unit, scheme.edge, 3 * unit, scheme.dot)
         return out.drawing()
     }
 
     /** The overview as the band shows it in its list of watchfaces. */
-    public fun preview(overview: Drawing): Drawing {
-        val scale = FacePacker.PREVIEW_W / Overview.W.toFloat()
-        return overview.placed(FacePacker.PREVIEW_W, FacePacker.PREVIEW_H, scale, 0f, 44 * scale)
+    public fun preview(overview: Drawing, device: Device = Device.BAND_9_PRO): Drawing = with(device) {
+        val scale = previewW / w.toFloat()
+        return overview.placed(previewW, previewH, scale, over.x * scale, over.y * scale)
     }
 
     private fun look(highway: String?, scheme: Scheme): Stroke? = when (highway) {
@@ -78,14 +106,14 @@ public object MapDrawing {
 
     private class Canvas(
         val route: RouteModel, val scheme: Scheme,
-        val left: Double, val top: Double, val mpp: Double, val width: Int, val height: Int,
+        val left: Double, val top: Double, val mpp: Double, val width: Int, val height: Int, val unit: Float = 1f,
     ) {
         private val shapes = ArrayList<Shape>()
 
         fun drawing() = Drawing(width, height, scheme.background, shapes)
 
         fun line(points: List<Pos>, look: Stroke) = line(points, look.colour, look.width)
-        fun line(points: List<Pos>, colour: Int, width: Float) = add(Shape.Line(pixels(points), colour, width * scheme.thickness))
+        fun line(points: List<Pos>, colour: Int, width: Float) = add(Shape.Line(pixels(points), colour, width * scheme.thickness * unit))
 
         fun forests(near: Near) {
             for (f in near.forests) add(Shape.Polygon(f.rings.map { pixels(route.ground.pos(it)) }, scheme.forest))
@@ -109,8 +137,8 @@ public object MapDrawing {
         }
 
         fun dot(at: Pos, edgeRadius: Float, edge: Int, radius: Float, colour: Int) {
-            add(Shape.Circle(x(at), y(at), edgeRadius, edge))
-            add(Shape.Circle(x(at), y(at), radius, colour))
+            add(Shape.Circle(x(at), y(at), edgeRadius * unit, edge))
+            add(Shape.Circle(x(at), y(at), radius * unit, colour))
         }
 
         fun flag(at: Pos, colour: Int) {

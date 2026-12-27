@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.bandnav.core.Mark
 import dev.bandnav.core.RouteModel
+import dev.bandnav.core.Street
 import dev.bandnav.core.Trail
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -12,7 +13,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 
 /** What the watchface shows at a place of the route: the same answers as trail.lua and ahead.lua give on the band. */
-class BandRoute(val route: RouteModel, private val kmh: Double = RouteModel.KMH) {
+class BandRoute(val route: RouteModel, private val kmh: Double = RouteModel.KMH, private val streets: List<Street> = route.streets) {
     enum class Kind { TURN, COLOUR, TOP, HUT, PEAK, SADDLE, VIEWPOINT, WATERFALL, SPRING, SHELTER, PICK, FINISH }
 
     class Next(val kind: Kind, val at: Double, val action: Int = 0, val trail: Trail? = null, val height: Double = 0.0, val name: String? = null, val mark: Mark.Kind? = null)
@@ -23,7 +24,8 @@ class BandRoute(val route: RouteModel, private val kmh: Double = RouteModel.KMH)
 
     class Here(val trail: Trail, val nextTrail: Trail?, val nextIn: Double, val turn: Int, val turnIn: Double)
 
-    private class Leg(val to: Int, val h1: Double, val h2: Double)
+    /** One climb or descent. */
+    class Leg(val from: Int, val to: Int, val h1: Double, val h2: Double) { val up get() = h2 > h1 }
 
     private val total = route.metres
     private val h = route.heights
@@ -116,8 +118,13 @@ class BandRoute(val route: RouteModel, private val kmh: Double = RouteModel.KMH)
         if (ends.last() !== h.last()) ends += h.last()
         if (ends.size > 2 && abs(ends[1].metres - ends[0].metres) < SWING / 2) ends.removeAt(1)
         if (ends.size > 2 && abs(ends[ends.lastIndex].metres - ends[ends.lastIndex - 1].metres) < SWING / 2) ends.removeAt(ends.lastIndex - 1)
-        return ends.zipWithNext { a, b -> Leg(b.at, a.metres, b.metres) }
+        return ends.zipWithNext { a, b -> Leg(a.at, b.at, a.metres, b.metres) }
     }
+
+    private val climbs by lazy(::legs)
+
+    /** The climb or descent at this place. Only for a route with heights. */
+    fun leg(along: Double): Leg = climbs.find { along < it.to } ?: climbs.last()
 
     private fun points(): List<Next> {
         val changes = route.sections.zipWithNext { a, b -> Next(Kind.COLOUR, a.to.toDouble(), trail = b.trail) }
@@ -132,13 +139,33 @@ class BandRoute(val route: RouteModel, private val kmh: Double = RouteModel.KMH)
 
     /** The street under your feet, or from 80 m before it the next one with the action of the turn that leads there. */
     fun street(along: Double): Pair<String, Int?>? {
-        val i = route.streets.indexOfLast { it.from <= along }
-        val next = route.streets.getOrNull(i + 1)
+        val i = streets.indexOfLast { it.from <= along }
+        val next = streets.getOrNull(i + 1)
         if (next?.name != null && next.from - along <= 80) {
             val turn = route.turns.filter { it.at >= along - 8 && abs(it.at - next.from) <= 30 }.minByOrNull { abs(it.at - next.from) }
             return next.name!! to (turn?.action ?: 1)
         }
-        return route.streets.getOrNull(i)?.name?.let { it to null }
+        return streets.getOrNull(i)?.name?.let { it to null }
+    }
+
+    /** The way after a manoeuvre: its trail and street, metres on it, and what to do at its end. */
+    class After(val trail: Trail, val street: String?, val metres: Double, val action: Int, val nextTrail: Trail?, val nextStreet: String?)
+
+    /** The same answer as M.after of ahead.lua. change: the trail the manoeuvre leads to, when it is another. */
+    fun after(at: Double, change: Trail?): After? {
+        if (at >= total - 1) return null
+        fun street(s: Double) = streets.lastOrNull { it.from <= s + 30 }?.name
+        val turn = route.turns.find { it.at > at + 1 }
+        var to = turn?.at?.toDouble() ?: total.toDouble()
+        var action = turn?.action ?: 14
+        val i = route.sections.indexOfFirst { it.to > at + if (change != null) 40 else 6 }
+        val s = route.sections.getOrNull(i)
+        val new = route.sections.getOrNull(i + 1).takeIf { s != null }
+        if (new != null && s!!.to < to - 40) { to = s.to.toDouble(); action = 1 }
+        return After(
+            change ?: s?.trail ?: Trail.NONE, street(at), to - at, action,
+            new?.trail?.takeIf { abs(s!!.to - to) <= 40 }, if (action == 14) null else street(to),
+        )
     }
 
     companion object {

@@ -30,8 +30,8 @@ import dev.bandnav.core.MapChoice
 /** What the watchface does on the band: direction of the map, screens, start and weather. For one route, and in the settings for the next ones. */
 @Composable
 fun DirectionChoices(look: Look, size: (MapChoice) -> Pair<Long, Boolean>?, fits: (MapChoice) -> Boolean = { true }, change: (Look) -> Unit) = Column(Modifier.padding(horizontal = 16.dp).selectableGroup(), Arrangement.spacedBy(8.dp)) {
-    for ((choice, title, line) in listOf(
-        Triple(MapChoice.BOTH, "Follows route and north up", "You choose on the band"),
+    for ((choice, title, line) in listOfNotNull(
+        Triple(MapChoice.BOTH, "Follows route and north up", "You choose on the band").takeIf { look.large },
         Triple(MapChoice.ROUTE, "Follows route", "The way ahead is mostly up"),
         Triple(MapChoice.NORTH, "North up", "Like a paper map, best for long routes"),
     )) fits(choice).let { can -> Direction(look.map == choice, title, if (can) line else "Too many map pictures for this route", if (can) size(choice) else null, can) { change(look.copy(map = choice)) } }
@@ -42,16 +42,17 @@ val MapChoice.short get() = when (this) { MapChoice.BOTH -> "Route + north"; Map
 @Composable
 fun ScreenChoices(look: Look, change: (Look) -> Unit) = Column(Modifier.padding(horizontal = 16.dp)) {
     Group(ground = hues.sunk) {
-        switch("Overview", look.overview, "The whole route in one picture") { change(look.copy(overview = it)) }
-        switch("Ahead", look.ahead, "The next points with time and weather") { change(look.copy(ahead = it)) }
-        switch("Trip", look.trip, "Arrival, sunset, climb and battery") { change(look.copy(trip = it)) }
-        switch("Settings", look.settings, "Map, GPS and vibration on the band") { change(look.copy(settings = it)) }
+        if (Page.OVERVIEW in look.device.pages) switch("Overview", look.overview, "The whole route in one picture") { change(look.copy(overview = it)) }
+        switch("Next turn", look.turn, "A large arrow, the new street or trail") { change(look.copy(turn = it)) }
+        switch("Ahead", look.ahead, if (look.large) "The next points with time and weather" else "The next points with the time") { change(look.copy(ahead = it)) }
+        switch("Trip", look.trip, if (look.large) "Arrival, sunset, climb and battery" else "Arrival, climb and battery") { change(look.copy(trip = it)) }
+        if (look.large) switch("Settings", look.settings, "Map, GPS and vibration on the band") { change(look.copy(settings = it)) }
     }
-    Quiet("The map is always there. A tap on the band shows the next screen.", Modifier.padding(start = 6.dp, top = 10.dp))
+    Quiet("The map ${if (Page.CLIMB in look.device.pages) "and the climb are" else "is"} always there. A tap on the band shows the next screen.", Modifier.padding(start = 6.dp, top = 10.dp))
 }
 
 /** "All 5", or the names of those that are there. */
-fun Look.screensText(): String = pages().let { if (it.size == Page.entries.size) "All ${it.size}" else if (it.size == 1) "Map only" else "${it.size} of ${Page.entries.size}" }
+fun Look.screensText(): String = pages().let { if (it.size == device.pages.size) "All ${it.size}" else if (it.size == 1) "Map only" else "${it.size} of ${device.pages.size}" }
 
 fun Look.layersText(): String = listOfNotNull("Streams".takeIf { streams }, "trails".takeIf { otherTrails }, "forest".takeIf { forest }, "buildings".takeIf { buildings })
     .joinToString().replaceFirstChar { it.uppercase() }.ifEmpty { "Paths only" }
@@ -59,18 +60,24 @@ fun Look.layersText(): String = listOfNotNull("Streams".takeIf { streams }, "tra
 @Composable
 fun StartChoices(look: Look, service: String?, change: (Look) -> Unit) = Column(Modifier.padding(horizontal = 16.dp)) {
     Group(ground = hues.sunk) {
-        line { GpsChoice(look, change) }
-        switch("Vibration", look.vibration, "Turns, trail changes, off the route, finish. Only while the screen of the band is on.") { change(look.copy(vibration = it)) }
-        switch("Store the forecast", look.forecast, service?.let { "$it, fetched when you send the watchface" } ?: "Fetched when you send the watchface") { change(look.copy(forecast = it)) }
+        if (look.device.gps) line { GpsChoice(look, change) } else line { Column { IconLine(null, "GPS", "From the phone"); Quiet(PHONE_GPS, Modifier.padding(top = 6.dp)) } }
+        switch("Vibration", look.vibrates, "Turns, trail changes, off the route, finish. Only while the screen is on.${if (look.device.tested) "" else " Not tried on this device yet."}") { change(look.vibrating(it)) }
+        if (look.large) switch("Store the forecast", look.forecast, service?.let { "$it, fetched when you send the watchface" } ?: "Fetched when you send the watchface") { change(look.copy(forecast = it)) }
     }
-    Quiet("You can change GPS and vibration on the band later.", Modifier.padding(start = 6.dp, top = 10.dp))
+    if (look.large && look.settings) Quiet("You can change GPS and vibration on the band later.", Modifier.padding(start = 6.dp, top = 10.dp))
 }
+
+private const val PHONE_GPS = "Keep the phone with you. BandNav sends its place during a hike, with Broadcast GPS switched on."
 
 @Composable
 fun GpsChoice(look: Look, change: (Look) -> Unit, icon: ImageVector? = null) = Column {
-    IconLine(icon, "GPS on the band")
-    Choice(listOf(Gps.ALWAYS to "Always on", Gps.SCREEN to "Screen on only"), look.gps, Modifier.padding(vertical = 9.dp), ground = if (icon == null) hues.card else hues.sunk) { change(look.copy(gps = it)) }
-    Quiet(if (look.gps == Gps.ALWAYS) "Knows your position at once, and counts the walked distance." else "Saves battery. The position needs time to come back, and walked distance is not counted.")
+    IconLine(icon, "GPS")
+    Choice(listOf(Gps.ALWAYS to "Always on", Gps.SCREEN to "Screen on", Gps.PHONE to "Phone"), look.gps, Modifier.padding(vertical = 9.dp), ground = if (icon == null) hues.card else hues.sunk) { change(look.copy(gps = it)) }
+    Quiet(when (look.gps) {
+        Gps.ALWAYS -> "The band knows your position at once, and counts the walked distance."
+        Gps.SCREEN -> "Saves battery. The position needs time to come back, and walked distance is not counted."
+        Gps.PHONE -> "BandNav sends the place of the phone while the band is connected and Broadcast GPS is on. The GPS of the band stays off."
+    })
 }
 
 @Composable

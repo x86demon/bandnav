@@ -327,7 +327,7 @@ fun AboutScreen(back: () -> Unit) = Column(Modifier.fillMaxSize().background(hue
                 AppIcon(60.dp)
                 Column(Modifier.padding(start = 16.dp)) {
                     Text("BandNav", style = Type.title)
-                    Text("Hikes for the Smart Band 9 Pro", color = hues.muted)
+                    Text("Hikes on your band or watch", color = hues.muted)
                 }
             }
         }

@@ -20,6 +20,7 @@ The example routes in `demo/routes` follow marked trails and streets of OpenStre
 - [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge), AGPL 3.0: the connection to the band was written after studying it.
 - Barlow by the Barlow Project Authors, SIL Open Font License 1.1.
 - AndroidX, Jetpack Compose, Kotlin and its libraries, Apache License 2.0.
+- [ZXing](https://github.com/zxing/zxing), Apache License 2.0: draws the code of an invitation.
 
 The colour schemes name the map styles that inspired them in the app, under About.
 

@@ -148,6 +148,147 @@ class BandHubTest {
         assertTrue(rest, "weather -8" in rest)
     }
 
+    @Test fun aHikeSendsThePlaceOnlyWhenAsked() {
+        app.settings.refresh = 10
+        app.hub.connect()
+        wait("connected") { state.connection == Connection.ON && state.route == number && state.facts?.weather != null }
+        at(100.0); at(112.0)
+        app.hub.start(number, broadcast = false)
+        settle()
+        at(124.0); at(136.0)
+        assertNull("not asked for", state.placed)
+        assertTrue("" + state.walk, state.walk!!.step!!.along in 130.0..142.0 && state.walk!!.place!!.course != null)
+        app.hub.broadcast(true)
+        for (i in 0 until 8) at(148.0 + 12 * i)
+        wait("a place was sent") { state.placed != null }
+        assertTrue("the phone looks often", shadowOf(manager).getLocationRequests(LocationManager.GPS_PROVIDER).all { it.intervalMillis <= 5000 })
+        // Past the finish the hike goes on until the user ends it.
+        repeat(3) { at(Hike.route.metres.toDouble()) }
+        assertTrue(shadowOf(manager).getLocationRequests(LocationManager.GPS_PROVIDER).isNotEmpty())
+        app.hub.finish()
+        assertNull(state.walk)
+        wait("the end") { state.connection == Connection.OFF && !processes[0].isAlive }
+        assertNull(state.placed)
+        assertTrue("no GPS any more", shadowOf(manager).getLocationRequests(LocationManager.GPS_PROVIDER).isEmpty())
+        val log = said(0).split("; ")
+        val places = log.filter { it.startsWith("place") }
+        assertTrue("$log", places.size in 3..12 && places.distinct().size == places.size)
+        // The real weather comes first, never between the places, and again at the end.
+        val end = log.indexOfLast { it.startsWith("place") }
+        assertEquals("$log", "weather -8", log[end + 1])
+        assertEquals("$log", 2, log.count { it.startsWith("weather") })
+        assertEquals("place 0/", log[end].take(8))
+    }
+
+    /** How often places go to the band: the time the user chose, a minute when nobody moves, and more near a turn. */
+    @Test fun asSeldomAsChosen() {
+        app.settings.refresh = 60
+        app.hub.start(number, broadcast = true)
+        app.hub.connect()
+        wait("connected") { state.connection == Connection.ON && state.route == number }
+        val turns = Hike.route.turns.map { it.at } + Hike.route.sections.map { it.to } + Hike.route.metres
+        val quiet = (0..Hike.route.metres step 10).first { s -> turns.none { it in s - 20..s + 420 } }.toDouble()
+        at(quiet); wait("the first place") { state.placed != null }
+        fun sent(work: () -> Unit): Int { var n = 0; var last = state.placed; fun look() { if (state.placed != last) { n++; last = state.placed } }; repeat(20) { work(); look() }; return n }
+        var s = quiet
+        val far = sent { s += 12; at(s) } // 3 minutes
+        assertTrue("$far in 3 minutes", far in 2..4)
+        val still = sent { at(s) }
+        assertTrue("$still while standing", still in 2..4)
+        app.settings.refresh = 10
+        s = quiet
+        val often = sent { s += 12; at(s) }
+        assertTrue("$often with 10 s", often in 7..20)
+        app.hub.finish()
+        wait("the end") { state.connection == Connection.OFF }
+    }
+
+    @Test fun aHikeWithoutTheBand() {
+        mode = "none"
+        app.hub.start(number, broadcast = true)
+        app.hub.connect()
+        wait("no link") { state.connection == Connection.OFF && state.problem != null }
+        val service = Robolectric.buildService(HikeService::class.java, Intent()).create().startCommand(0, 1)
+        val vibrator = shadowOf(app.getSystemService(android.os.VibratorManager::class.java).defaultVibrator)
+        val first = Hike.route.turns[0].at
+        var s = 0.0
+        while (s < first - 60) { at(s); s += 12 }
+        assertTrue("the hike goes on: $state", state.next != null && state.walk?.step != null && processes.isEmpty())
+        assertFalse(vibrator.isVibrating || vibrator.pattern != null)
+        while (s < first) { at(s); s += 12 }
+        assertNotNull("the phone vibrates at the turn", vibrator.pattern)
+        fun title() = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.last().extras.getString("android.title")
+        wait("the turn in the notification") { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1)); title() == state.next }
+        // The band turns up during the hike, and goes again.
+        mode = "walk"
+        app.hub.connect()
+        wait("connected") { state.connection == Connection.ON && state.route == number }
+        at(s); at(s + 12); wait("a place") { state.placed != null }
+        app.hub.disconnect()
+        wait("let go") { state.connection == Connection.OFF }
+        assertTrue("$state", state.walk != null && state.next != null && !shadowOf(service.get()).isStoppedBySelf)
+        at(s + 24); assertTrue(state.walk!!.step!!.along > s + 15)
+        app.hub.finish()
+        wait("the service ends") { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1)); shadowOf(service.get()).isStoppedBySelf }
+        assertTrue(shadowOf(manager).getLocationRequests(LocationManager.GPS_PROVIDER).isEmpty())
+    }
+
+    @Test fun aDemoWalk() {
+        app.settings.refresh = 10
+        app.hub.start(number, broadcast = true, demo = true)
+        app.hub.connect()
+        wait("connected") { state.connection == Connection.ON && state.route == number && state.walk?.demo != null }
+        app.hub.demoSpeed(60)
+        fun demo() = state.walk!!.demo!!
+        fun pass(seconds: Int) = repeat(seconds) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1)); Thread.sleep(15) }
+        val from = demo().metres
+        pass(30)
+        assertTrue("half a minute at 60 km/h: ${demo()}", demo().playing && demo().metres - from in 450..560)
+        assertTrue("no GPS for a demo", shadowOf(manager).getLocationRequests(LocationManager.GPS_PROVIDER).isEmpty())
+        app.hub.pause()
+        val there = demo().metres
+        pass(20)
+        assertEquals(there, demo().metres)
+        assertFalse(demo().playing)
+        assertEquals(there.toDouble(), state.walk!!.step!!.along, 20.0)
+        app.hub.skip(100)
+        assertEquals(there + 100, demo().metres)
+        wait("still sent while it pauses") { state.placed != null }
+        app.hub.skip(700); pass(2)
+        val way = Hike.route.path.bearing(demo().metres - 8.0, demo().metres + 8.0).toFloat()
+        assertEquals("the direction after a jump", 0f, turnBetween(way, state.walk!!.place!!.course!!), 12f)
+        app.hub.skip(1_000_000); app.hub.play(); pass(7)
+        assertTrue("from the start again: ${demo()}", demo().metres < 200)
+        app.hub.skip(demo().total - demo().metres - 40); pass(9)
+        assertEquals("it ends at the finish", DemoWalk(demo().total, demo().total, false), demo())
+        // Forgotten, it does not send places for hours.
+        app.hub.demoSpeed(5); app.hub.play(); assertTrue(demo().playing)
+        pass(615)
+        assertFalse("$state", demo().playing)
+        assertTrue(demo().metres < demo().total)
+        app.hub.finish()
+        wait("the end") { state.connection == Connection.OFF && !processes[0].isAlive }
+        val log = said(0)
+        assertTrue(log, "place" in log && "wake" in log && "Error" !in log)
+    }
+
+    @Test fun switchedOffDuringTheHike() {
+        app.settings.refresh = 10
+        app.hub.start(number, broadcast = true)
+        app.hub.connect()
+        wait("connected") { state.connection == Connection.ON && state.route == number }
+        at(100.0); at(112.0); at(124.0)
+        wait("a place was sent") { state.placed != null }
+        app.hub.broadcast(false)
+        wait("no more places") { state.placed == null }
+        at(136.0); at(148.0)
+        assertNull(state.placed)
+        app.hub.finish()
+        wait("the end") { state.connection == Connection.OFF && !processes[0].isAlive }
+        val log = said(0).split("; ")
+        assertTrue("$log", "place 0/" in log.last { it.startsWith("place") } && log.count { it == "weather -8" } == 1)
+    }
+
     @Test fun anotherWatchfaceIsLeftAlone() {
         mode = "normal" // the band shows a watchface of its own
         app.hub.connect()

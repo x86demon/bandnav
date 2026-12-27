@@ -37,12 +37,13 @@ function M.width(text, size)
   return math.ceil(w * size)
 end
 
--- The text, cut to a width.
-function M.cut(text, size, width)
-  if M.width(text, size) <= width then return text end
+-- The text, cut to a width. measure: where letters have another width than here.
+function M.cut(text, size, width, measure)
+  measure = measure or M.width
+  if measure(text, size) <= width then return text end
   local out = ""
   for c in text:gmatch(LETTER) do
-    if out ~= "" and M.width(out .. c .. ".", size) > width then break end
+    if out ~= "" and measure(out .. c .. ".", size) > width then break end
     out = out .. c
   end
   return (out:gsub("%s+$", "")) .. "."

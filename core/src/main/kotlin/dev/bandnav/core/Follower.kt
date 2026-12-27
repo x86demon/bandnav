@@ -12,6 +12,14 @@ public class FaceRoute internal constructor(
     internal fun x(lon: Double) = (lon - lon0) * kx
     internal fun y(lat: Double) = (lat - lat0) * ky
 
+    /** Latitude and longitude of a place on the route. */
+    public fun pointAt(along: Double): Pair<Double, Double> {
+        val s = along.coerceIn(at.first(), at.last())
+        val i = (1..at.lastIndex).first { at[it] >= s }
+        val k = if (at[i] > at[i - 1]) (s - at[i - 1]) / (at[i] - at[i - 1]) else 0.0
+        return lat0 + (y[i - 1] + (y[i] - y[i - 1]) * k) / ky to lon0 + (x[i - 1] + (x[i] - x[i - 1]) * k) / kx
+    }
+
     /** The street that begins at a turn, or null. */
     public fun streetAt(along: Double): String? = streets.filter { it.name != null && abs(it.from - along) <= 30 }.minByOrNull { abs(it.from - along) }?.name
 

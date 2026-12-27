@@ -237,7 +237,7 @@ fun ChoiceSheet(title: String, close: () -> Unit, low: Boolean = false, button: 
     ) {
         Column(Modifier.fillMaxWidth().heightIn(max = most).imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
             Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 16.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f).semantics { heading() }, style = Type.title)
+                Text(title, Modifier.weight(1f).padding(end = 10.dp).semantics { heading() }, style = Type.title)
                 Box(Modifier.clip(CircleShape).background(if (done != null) h.ink else h.sunk).clickable(done != null, role = Role.Button) { done?.invoke() }.heightIn(min = 44.dp).padding(horizontal = 18.dp), Alignment.Center) { Text(button, color = if (done != null) h.ground else h.muted, style = Type.strong) }
             }
             content()

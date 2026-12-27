@@ -72,8 +72,8 @@ internal object FaceCheck {
 
     /** Runs of pixels that must make exactly one picture and end where the file ends. */
     private fun preview(face: ByteArray, at: Int, int: (Int) -> Int) {
-        val pixels = FacePacker.PREVIEW_W * FacePacker.PREVIEW_H
-        need(int(at) == 0x400 && int(at + 4) == (FacePacker.PREVIEW_W or (FacePacker.PREVIEW_H shl 16))) { "wrong preview" }
+        need(int(at) == 0x400 && Device.entries.any { int(at + 4) == (it.previewW or (it.previewH shl 16)) }) { "wrong preview" }
+        val pixels = (int(at + 4) and 0xFFFF) * (int(at + 4) ushr 16)
         need(int(at + 12) == 0x5AA521E0 && int(at + 16) == ((pixels * 4 shl 4) or 4)) { "wrong preview" }
         val length = int(at + 8)
         need(length >= 8 && length <= face.size - at - 12 && face.size - at == (12 + length + 3 and 3.inv())) { "the preview is cut off" }

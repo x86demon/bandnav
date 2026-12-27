@@ -109,23 +109,27 @@ class ForecastTest {
     private val nothing = Near(emptyList(), emptyList(), emptyList())
 
     @Test fun everyPageOfEveryLookCanBeDrawn() {
-        val route = RouteBuilder.build(gpx, nothing)
-        val picture = Bitmap.createBitmap(BandPainter.W, BandPainter.H, Bitmap.Config.ARGB_8888)
+        for (device in dev.bandnav.core.Device.entries) everyPage(device)
+    }
+
+    private fun everyPage(device: dev.bandnav.core.Device) {
+        val route = RouteBuilder.build(gpx, nothing, device)
+        val picture = Bitmap.createBitmap(device.w, device.h, Bitmap.Config.ARGB_8888)
         for (map in MapChoice.entries) for (gps in Gps.entries) {
-            val look = Look(map = map, gps = gps, vibration = gps == Gps.ALWAYS)
-            val painter = BandPainter(app.faceFiles, LookPictures(route, nothing, Schemes.dark, look), BandRoute(route))
+            val look = Look(map = map, gps = gps, vibration = gps == Gps.ALWAYS, device = device)
+            val painter = BandPainter.of(app.faceFiles, LookPictures(route, nothing, Schemes.dark, look), BandRoute(route))
             val maps = route.maps(map)
             val tiles = HashMap<Int, Bitmap>()
             var along = 0.0
             while (along <= route.metres) {
                 val up = painter.up(along)
                 assertEquals(map == MapChoice.NORTH || up == 0, up == 0)
-                assertEquals(if (map == MapChoice.NORTH) 236 else 290, painter.markerY())
+                assertEquals(if (map == MapChoice.NORTH) device.mid else device.low, painter.markerY())
                 val seen = painter.placed(along)
                 assertTrue("$map at $along, $up up: no tiles", seen.isNotEmpty())
                 assertTrue(seen.all { it.id in (if (up == 0) maps.tiles else maps.turned.getValue(up)) })
                 for (t in seen) tiles.getOrPut(t.id) { painter.pictures.tile(t.id) }
-                for (page in Page.entries) painter.draw(Canvas(picture), page, along, look) { tiles[it] }
+                for (page in device.pages) painter.draw(Canvas(picture), page, along, look) { tiles[it] }
                 along += 250
             }
         }

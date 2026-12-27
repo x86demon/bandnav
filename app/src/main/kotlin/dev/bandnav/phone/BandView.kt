@@ -72,21 +72,24 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.bandnav.core.Device
+import dev.bandnav.core.Layout
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
-/** The body of the band with something on its screen. */
+/** The body of the device with something on its screen. */
 @Composable
-fun BandBody(width: Dp, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+fun BandBody(width: Dp, device: Device, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     val edge = width * 0.045f
+    val corner = (width - edge * 2) * (device.radius.toFloat() / device.w)
     Box(modifier.width(width).drawBehind {
         val rim = 2.5.dp.toPx()
-        val r = size.width * 0.183f
+        val r = (corner + edge).toPx()
         drawRoundRect(Brush.linearGradient(listOf(Color(0xFFD9DDD8), Color(0xFF7D8681), Color(0xFFB9C0BB), Color(0xFF59625D))), cornerRadius = CornerRadius(r))
         drawRoundRect(Color(0xFF050706), Offset(rim, rim), Size(size.width - 2 * rim, size.height - 2 * rim), CornerRadius(r - rim))
-    }.padding(edge)) { Box(Modifier.fillMaxWidth().aspectRatio(336f / 480f).clip(RoundedCornerShape(width * 0.139f)), content = content) }
+    }.padding(edge)) { Box(Modifier.fillMaxWidth().aspectRatio(device.w.toFloat() / device.h).clip(RoundedCornerShape(corner)), content = content) }
 }
 
 @Composable
@@ -94,7 +97,7 @@ private fun BandPicture(editor: Editor, painter: BandPainter, page: Page, panel:
     drawIntoCanvas {
         val c = it.nativeCanvas
         val save = c.save()
-        c.scale(size.width / BandPainter.W, size.width / BandPainter.W)
+        c.scale(size.width / painter.W, size.width / painter.W)
         painter.draw(c, page, editor.along, editor.look, panel, editor.tiles::get)
         c.restoreToCount(save)
     }
@@ -102,7 +105,10 @@ private fun BandPicture(editor: Editor, painter: BandPainter, page: Page, panel:
 
 /** The band with the real pictures of the watchface. Swiping changes the screen as a tap does on the band. */
 @Composable
-fun DrawnBand(editor: Editor, pager: PagerState, modifier: Modifier = Modifier, width: Dp = 176.dp) {
+fun DrawnBand(editor: Editor, pager: PagerState, modifier: Modifier = Modifier) {
+    val device = editor.look.device
+    // About as high as the Band 9 Pro whatever its shape.
+    val width = when (device.layout) { Layout.LARGE -> 176.dp; Layout.WIDE -> 208.dp; Layout.NARROW -> 118.dp }
     val painter = editor.painter
     if (painter != null) LaunchedEffect(painter) { snapshotFlow { editor.along }.collectLatest { editor.loadTiles(painter, it) } }
     val hero = hues.hero
@@ -118,15 +124,15 @@ fun DrawnBand(editor: Editor, pager: PagerState, modifier: Modifier = Modifier, 
         }
         rotate(-5f) { drawPath(pebble, hero) }
     }.padding(vertical = 14.dp), Alignment.Center) {
-        BandBody(width) {
+        BandBody(width, device) {
             HorizontalPager(pager, Modifier.fillMaxSize().semantics {
                 contentDescription = painter?.describe(editor.along) ?: "Preview of the band, loading"
             }, beyondViewportPageCount = 1) { page ->
                 val shown = editor.look.pages().getOrElse(page) { Page.MAP }
                 if (painter == null) Box(Modifier.fillMaxSize().background(Color.Black), Alignment.Center) { CircularProgressIndicator(color = hues.accent) }
-                else BandPicture(editor, painter, shown, panel, Modifier.pointerInput(shown) {
+                else BandPicture(editor, painter, shown, panel, Modifier.pointerInput(shown, device) {
                     // As on the band: a tap on the bottom of the map.
-                    if (shown == Page.MAP) detectTapGestures { if (it.y > size.height * 0.75f) panel = !panel }
+                    if (shown == Page.MAP) detectTapGestures { if (device.layout != Layout.NARROW && it.y > size.height * 0.75f) panel = !panel }
                 })
             }
         }
@@ -135,15 +141,15 @@ fun DrawnBand(editor: Editor, pager: PagerState, modifier: Modifier = Modifier, 
 
 /** Between "Send to band" and the watchface: what is done, and what is still to do. */
 @Composable
-fun SendingScreen(editor: Editor, saving: Boolean) {
-    val weather = editor.look.forecast && !saving
+fun SendingScreen(editor: Editor, saving: Boolean, title: String = "Making your watchface") {
+    val weather = editor.look.weather && !saving
     val h = hues
     val now = editor.making
     val share = when (now) { Making.MAP -> 0.05f + editor.building * 0.75f; Making.FORECAST -> 0.86f; Making.FILE -> 0.95f }
     val drawn by animateFloatAsState(share, label = "sending")
     // Nothing below can be touched meanwhile.
     Column(Modifier.fillMaxSize().background(h.ground).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }.verticalScroll(rememberScrollState()).statusBarsPadding().navigationBarsPadding()) {
-        Text("Making your watchface", Modifier.padding(start = 24.dp, end = 80.dp, top = 24.dp).semantics { heading() }, style = Type.screen)
+        Text(title, Modifier.padding(start = 24.dp, end = 80.dp, top = 24.dp).semantics { heading() }, style = Type.screen)
         Box(Modifier.fillMaxWidth().padding(vertical = 26.dp).height(290.dp), Alignment.Center) {
             Canvas(Modifier.size(284.dp).semantics { progressBarRangeInfo = ProgressBarRangeInfo(drawn, 0f..1f) }) {
                 val wave = 4.5.dp.toPx()
@@ -161,7 +167,7 @@ fun SendingScreen(editor: Editor, saving: Boolean) {
                 }
                 drawPath(path, h.accent, style = pen)
             }
-            BandBody(128.dp) { editor.painter?.let { BandPicture(editor, it, Page.MAP, false) } }
+            BandBody(if (editor.look.device.layout == Layout.NARROW) 92.dp else 128.dp, editor.look.device) { editor.painter?.let { BandPicture(editor, it, Page.MAP, false) } }
         }
         Group(Modifier.padding(horizontal = 16.dp)) {
             fun step(title: String, text: String?, at: Making, icon: ImageVector) = line {

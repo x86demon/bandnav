@@ -1,5 +1,6 @@
 package dev.bandnav.phone
 
+import dev.bandnav.core.PlaceValues
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.IOException
@@ -46,6 +47,7 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
     private var txKey = ByteArray(0)
     private var number = 0
     private var open = false
+    private var first: String? = null // the name under which the place of BandNav leads the list
     private val unacked = ArrayDeque<ByteArray>()
     private val answers = ArrayDeque<Fields>()
     // Guards everything above; the reader tells when something has changed.
@@ -97,12 +99,54 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
         return answer(4, 0).sub(6).sub(1).all(1).map { Fields(it).run { BandFace(data(1).decodeToString(), number(3) == 1L) } }
     }
 
-    /** The weather of now, the next days and hours. The band does not say what it does with it. */
-    fun weather(w: Weather, place: String, now: Long) {
+    /** A place as the weather of now, for a watchface that takes its GPS from the phone. The band does not say what it does with it. */
+    fun place(v: PlaceValues, now: Long) {
+        placeFirst(PLACE_NAME)
         fresh()
+        val head = join(bytes(1, clock(now)), bytes(2, ByteArray(0)), bytes(3, PLACE_NAME.toByteArray()), bytes(4, PLACE.toByteArray()), number(5, 0))
+        fun value(unit: String, n: Int) = join(bytes(1, unit.toByteArray()), signed(2, n))
+        fun range(from: Int, to: Int) = join(signed(1, from), signed(2, to))
+        command(message(10, 0, 12, bytes(1, join(
+            bytes(1, head), number(2, 0), bytes(3, value(CELSIUS, v.temp)), bytes(4, value("%", v.humidity)), bytes(5, value("0", 0)),
+            bytes(6, value("", v.uv)), bytes(7, value("Unknown", v.air)), bytes(8, ByteArray(0)), byteArrayOf(0x4d, 0, 0, 0, 0),
+        ))))
+        // With the weather of now alone, a watchface that is open gets nothing new. One day of forecast makes the band tell it.
+        val day = bytes(1, join(bytes(1, value("Unknown", v.air)), bytes(2, range(0, 0)), bytes(3, range(20, 0)), bytes(4, CELSIUS.toByteArray()), bytes(5, join(bytes(1, ByteArray(0)), bytes(2, ByteArray(0))))))
+        command(message(10, 1, 12, bytes(2, join(bytes(1, head), bytes(2, day)))))
+        until { if (unacked.isEmpty()) true else null }
+    }
+
+    /** What the band said about its list of places, for the log. No names. */
+    var placesFound: String? = null
+        private set
+
+    /**
+     * Watchfaces get the weather of the first place in the list of the band, so the place of BandNav has to be there. The others stay behind it.
+     * Once for each connection and name.
+     */
+    private fun placeFirst(name: String) {
+        if (first == name) return
+        first = name
+        fresh()
+        fun entry(code: ByteArray, name: ByteArray) = join(bytes(1, code), bytes(2, name))
+        val mine = entry(PLACE.toByteArray(), name.toByteArray())
+        command(join(number(1, 10), number(2, 5)))
+        val reply = answerWithin(3000) { it.number(1, -1) == 10L && it.number(2) == 5L }
+        val list = reply?.sub(12)?.sub(4)?.all(1).orEmpty().map(::Fields)
+        val at = list.indexOfFirst { it.data(1).decodeToString() == PLACE }
+        placesFound = if (reply == null) "no answer" else "status ${reply.number(100)}, ${list.size} places, ours at $at, ${list.count { it.data(1).decodeToString() == PLACE }} times"
+        if (at < 0) command(message(10, 7, 12, bytes(5, mine)))
+        if (reply == null || reply.number(100) != 0L) return // a band with one place only
+        val others = list.filter { it.data(1).decodeToString() != PLACE }.distinctBy { it.data(1).decodeToString() }
+        command(message(10, 6, 12, bytes(4, join(bytes(1, mine), *others.map { bytes(1, entry(it.data(1), it.data(2))) }.toTypedArray()))))
+    }
+
+    /** The weather of now, the next days and hours. current: false while a place is sent as the weather of now. The band does not say what it does with it. */
+    fun weather(w: Weather, place: String, now: Long, current: Boolean = true) {
         val name = shortName(place)
         // Always the same place for the band, so that its list does not grow with every hike.
-        command(message(10, 7, 12, bytes(5, join(bytes(1, PLACE.toByteArray()), bytes(2, name.toByteArray())))))
+        placeFirst(name)
+        fresh()
         val head = join(bytes(1, clock(now)), bytes(2, ByteArray(0)), bytes(3, name.toByteArray()), bytes(4, PLACE.toByteArray()), number(5, 1))
         fun value(unit: String, v: Number?) = join(bytes(1, unit.toByteArray()), signed(2, v?.toDouble()?.roundToInt() ?: 0))
         fun range(from: Int, to: Int) = join(signed(1, from), signed(2, to))
@@ -110,7 +154,7 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
         val air = value("Unknown", 0)
         val pressure = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).put(0x4d).putFloat(((w.now.pressure ?: 0.0) * 100).toFloat()).array()
         val sky = bandSky(w.now.code)
-        command(message(10, 0, 12, bytes(1, join(
+        if (current) command(message(10, 0, 12, bytes(1, join(
             bytes(1, head), number(2, sky.toLong()), bytes(3, value(CELSIUS, w.now.temp)), bytes(4, value("%", w.now.humidity)), bytes(5, wind(w.now.wind, w.now.direction)),
             bytes(6, value("", w.now.uv)), bytes(7, air), bytes(8, ByteArray(0)), pressure,
         ))))
@@ -219,6 +263,18 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
         found
     }
 
+    /** For questions that not every band answers. */
+    private fun answerWithin(ms: Long, wanted: (Fields) -> Boolean): Fields? = lock.withLock {
+        var left = ms * 1_000_000
+        while (true) {
+            while (answers.isNotEmpty()) answers.removeFirst().takeIf(wanted)?.let { return it }
+            broken?.let { throw it }
+            if (left <= 0) return null
+            left = news.awaitNanos(left)
+        }
+        @Suppress("UNREACHABLE_CODE") null
+    }
+
     /** What came before a question is no answer to it. */
     private fun fresh() = lock.withLock { answers.clear() }
     private fun waiting() = lock.withLock { unacked.size }
@@ -318,6 +374,7 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
         private const val TRIES = 6
         private const val AHEAD = 48
         private const val PLACE = "accu:167167"
+        private const val PLACE_NAME = "BandNav"
         private const val CELSIUS = "℃"
         private const val KEY = "The key does not fit this band. Check it in Settings."
         private const val ODD = "The band answered in a way BandNav does not know. Send with Gadgetbridge instead."

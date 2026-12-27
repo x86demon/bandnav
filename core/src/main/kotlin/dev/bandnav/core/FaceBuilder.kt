@@ -1,9 +1,15 @@
 package dev.bandnav.core
 
-/** Scripts and screen icons of the watchface by file name, from the assets of the app: face/lua and face/icons/dark and light. */
-public class FaceAssets(public val lua: Map<String, ByteArray>, public val icons: Map<Base, Map<String, ByteArray>>) {
+/** Scripts and screen icons of the watchface by file name, from the assets of the app: face/lua, face/compact and face/icons/dark and light. */
+public class FaceAssets(public val lua: Map<String, ByteArray>, public val icons: Map<Base, Map<String, ByteArray>>, private val compact: Map<String, ByteArray> = emptyMap(), private val letters: Map<String, ByteArray> = emptyMap()) {
+    /** The scripts for this device. */
+    public fun scripts(device: Device): Map<String, ByteArray> = if (device.layout == Layout.LARGE) lua else lua - LARGE + compact + (if (device.letters) letters else emptyMap())
+
+    /** The icons for this device: compact.lua has no settings and no weather. */
+    public fun icons(device: Device, base: Base): Map<String, ByteArray> = icons.getValue(base).let { all -> if (device.layout == Layout.LARGE) all else all.filterKeys { !UNUSED.matches(it) } }
+
     /** Files a watchface of this route can have at most. See FaceSize.FILES. */
-    public fun files(route: RouteModel, choice: MapChoice): Int = lua.size + icons.values.maxOf { it.size } + OTHERS + route.maps(choice).pictures
+    public fun files(route: RouteModel, choice: MapChoice): Int = scripts(route.device).size + icons.keys.maxOf { icons(route.device, it).size } + OTHERS + (if (route.device.letters) LETTERS else 0) + route.maps(choice).pictures
 
     /** For each choice of maps the band can open, the route with the closest map that fits. */
     public fun fit(route: RouteModel): Map<MapChoice, RouteModel> {
@@ -17,14 +23,19 @@ public class FaceAssets(public val lua: Map<String, ByteArray>, public val icons
     }
 
     private companion object {
-        /** theme, trailmap, streets, setup, marks, forecast and the overview. */
-        const val OTHERS = 7
+        /** theme, trailmap, streets, setup, marks, forecast, screen and the overview. */
+        const val OTHERS = 8
+        /** Pictures of letters and words, and glyphs.lua. See Letters. */
+        const val LETTERS = 352
+        val UNUSED = Regex("[sxy][a-z]\\.png")
+        val LARGE = setOf("hike.lua", "settings.lua")
     }
 }
 
 /** A watchface with its pictures drawn, but not yet packed: choices and weather can still change. */
 public class Drawn internal constructor(
     public val map: MapChoice,
+    public val device: Device,
     internal val files: Map<String, ByteArray>,
     internal val preview: ByteArray,
     /** How many tiles the watchface holds and their bytes together, to guess the size of other choices. */
@@ -33,7 +44,7 @@ public class Drawn internal constructor(
 )
 
 /** Puts a whole watchface file together. */
-public class FaceBuilder(private val assets: FaceAssets, private val rasteriser: Rasteriser) {
+public class FaceBuilder(private val assets: FaceAssets, private val rasteriser: Rasteriser, private val pen: Pen? = null) {
     /** progress goes from 0 to 1 and may throw to stop the work. id has nine digits; see FacePacker.trimName for the name. */
     public fun build(
         id: String, name: String, route: RouteModel, near: Near, scheme: Scheme, layers: Layers, kmh: Double = RouteModel.KMH,
@@ -46,13 +57,15 @@ public class FaceBuilder(private val assets: FaceAssets, private val rasteriser:
         progress: (Float) -> Unit = {},
     ): Drawn {
         val overview = MapDrawing.overview(route, near, scheme, layers)
+        val device = route.device
         val files = LinkedHashMap<String, ByteArray>()
-        files += assets.lua
-        files += assets.icons.getValue(scheme.base)
+        files += assets.scripts(device)
+        if (device != Device.BAND_9_PRO) files["screen.lua"] = device.toLua().toByteArray()
+        files += assets.icons(device, scheme.base)
         files["theme.lua"] = scheme.theme.toLua().toByteArray()
         files["trailmap.lua"] = TrailmapLua.write(route, kmh, choice).toByteArray()
         route.streetsLua()?.let { files["streets.lua"] = it.toByteArray() }
-        files["over.png"] = png(overview, 0, 0, Overview.W, Overview.H, 128)
+        if (device.layout != Layout.NARROW) files["over.png"] = png(overview, 0, 0, overview.width, overview.height, 128)
 
         val map = MapDrawing.map(route, near, scheme, layers)
         val size = TileGrid.TILE
@@ -74,15 +87,25 @@ public class FaceBuilder(private val assets: FaceAssets, private val rasteriser:
                 progress(++done / count.toFloat())
             }
         }
-        return Drawn(choice, files, previewBgra(MapDrawing.preview(overview)), count, bytes)
+        return Drawn(choice, device, if (device.letters) asPictures(files, scheme.theme) else files, previewBgra(MapDrawing.preview(overview, device)), count, bytes)
     }
+
+    /** For a device that reads no PNG and writes no text. */
+    private fun asPictures(files: Map<String, ByteArray>, theme: Theme): Map<String, ByteArray> {
+        val pen = requireNotNull(pen) { "this device needs a pen" }
+        val out = LinkedHashMap<String, ByteArray>()
+        for ((name, content) in files) if (name.endsWith(".png")) out[name.removeSuffix("png") + "rle"] = Rle.encode(pen.read(content)) else out[name] = plain(name, content)
+        return out + Letters.files(theme, pen)
+    }
+
+    private fun plain(name: String, content: ByteArray) = if (name in NAMED) Letters.plain(content.decodeToString()).toByteArray() else content
 
     public fun pack(id: String, name: String, drawn: Drawn, setup: Setup = Setup(), forecast: Forecast? = null, stamp: Long = System.currentTimeMillis(), marks: List<Mark> = emptyList()): ByteArray {
         val files = LinkedHashMap(drawn.files)
         files["setup.lua"] = setup.toLua(stamp, drawn.map).toByteArray()
-        Marks.toLua(marks)?.let { files["marks.lua"] = it.toByteArray() }
+        Marks.toLua(marks)?.let { files["marks.lua"] = if (drawn.device.letters) plain("marks.lua", it.toByteArray()) else it.toByteArray() }
         forecast?.toLua()?.let { files["forecast.lua"] = it.toByteArray() }
-        return FacePacker.pack(id, name, files.mapKeys { "lua/${it.key}" }, drawn.preview)
+        return FacePacker.pack(id, name, files.mapKeys { "lua/${it.key}" }, drawn.preview, drawn.device)
     }
 
     /** A square picture turned counter-clockwise by 0, 90, 180 or 270 degrees. */
@@ -101,6 +124,8 @@ public class FaceBuilder(private val assets: FaceAssets, private val rasteriser:
 
     public companion object {
         private const val LETTERS = "tuvw"
+        /** Scripts with names in them. */
+        private val NAMED = setOf("trailmap.lua", "streets.lua", "marks.lua")
 
         /** A finished watchface with this content of forecast.lua. Throws FaceException unless the file is whole. */
         public fun withForecast(face: ByteArray, lua: String): ByteArray = FacePacker.put(face, "lua/forecast.lua", lua.toByteArray())

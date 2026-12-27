@@ -10,39 +10,45 @@ public object RouteBuilder {
     private const val MAX_METRES = 300_000
     private const val OVER_PAD = 28
     private const val FLAT = 10 // metres
-    private const val HALF_W = 194 // pixels seen around the position, with 26 more for a position beside the route
-    private const val HALF_H = 272
-    // On the map that follows the route you are lower: pixels seen ahead, behind (with the climb panel open) and to each side.
-    private const val AHEAD = 318
-    private const val BEHIND = 272
-    private const val SIDE = 194
+    // Pixels seen to each side, ahead and behind, with some more for a position beside the route.
+    private val Device.side get() = w / 2 + 26
+    // On the map that follows the route you are lower. With the climb panel open you are not, so behind is the same on both maps.
+    private val Device.ahead get() = low + 28
+    private val Device.behind get() = h - mid + 28
     private const val PLAN_BACK = 20 // metres
     private const val PLAN_AHEAD = 80 // metres
     private const val PLAN_LIMIT = 70 // degrees
     private const val PLAN_HOLD = 60 // metres
     private const val OVERLAP = 30 // metres: a turned map is there a little before and after its part
 
-    public fun build(gpx: Gpx, near: Near): RouteModel {
+    public fun build(gpx: Gpx, near: Near, device: Device = Device.BAND_9_PRO): RouteModel {
         val ground = Ground(gpx.points[0].lat, gpx.points[0].lon)
         val path = path(gpx, ground)
         val n = (path.total / STEP).toInt() + 1
         val range = if (path.ele.any { it == null }) null else path.ele.maxOf { it!! } - path.ele.minOf { it!! }
         val flat = range?.takeIf { it < FLAT }?.let(::roundEven)
-        val grid = tiles(path, n, TileGrid.MPP)
+        val grid = tiles(path, n, TileGrid.MPP, device)
         val plan = plan(path)
         return RouteModel(
             gpx.name?.ifBlank { null } ?: "Hike", ground, path, simplify(path.points, 3.0),
             TrailMatcher(path, ground, n).sections(near.ways), TurnFinder(path, ground, n).turns(near.ways),
-            points(path, ground, n, near.pois), if (range == null || flat != null) emptyList() else heights(path), flat, grid, overview(path.points),
-            plan, turned(path, n, grid, plan), StreetFinder(path, ground, n).streets(near.ways),
+            points(path, ground, n, near.pois), if (range == null || flat != null) emptyList() else heights(path), flat, grid, overview(path.points, device),
+            plan, turned(path, n, grid, plan, device), StreetFinder(path, ground, n).streets(near.ways), device,
         )
     }
 
     /** The same route on a map with so many metres in a pixel. */
     public fun zoom(route: RouteModel, mpp: Double): RouteModel = if (mpp == route.tiles.mpp) route else with(route) {
         val n = (path.total / STEP).toInt() + 1
-        val grid = tiles(path, n, mpp)
-        RouteModel(name, ground, path, kept, sections, turns, points, heights, flat, grid, overview, plan, turned(path, n, grid, plan), streets)
+        val grid = tiles(path, n, mpp, device)
+        RouteModel(name, ground, path, kept, sections, turns, points, heights, flat, grid, overview, plan, turned(path, n, grid, plan, device), streets, device)
+    }
+
+    /** The same route for another screen. */
+    public fun fit(route: RouteModel, device: Device): RouteModel = if (device == route.device) route else with(route) {
+        val n = (path.total / STEP).toInt() + 1
+        val grid = tiles(path, n, TileGrid.MPP, device)
+        RouteModel(name, ground, path, kept, sections, turns, points, heights, flat, grid, overview(path.points, device), plan, turned(path, n, grid, plan, device), streets, device)
     }
 
     private fun path(gpx: Gpx, ground: Ground): RoutePath {
@@ -98,11 +104,11 @@ public object RouteBuilder {
     private fun short(name: String) =
         if (name.codePointCount(0, name.length) <= 17) name else name.substring(0, name.offsetByCodePoints(0, 16)).trimEnd() + "."
 
-    private fun tiles(path: RoutePath, n: Int, mpp: Double): TileGrid {
+    private fun tiles(path: RoutePath, n: Int, mpp: Double, device: Device): TileGrid {
         val size = TileGrid.TILE * mpp
-        val edge = AHEAD * mpp // metres of map around the whole route: any side of it can be ahead
-        val halfW = HALF_W * mpp
-        val halfH = HALF_H * mpp
+        val edge = device.ahead * mpp // metres of map around the whole route: any side of it can be ahead
+        val halfW = device.side * mpp
+        val halfH = device.behind * mpp
         val left = path.points.minOf { it.x } - edge
         val right = path.points.maxOf { it.x } + edge
         val top = path.points.maxOf { it.y } + edge
@@ -146,7 +152,7 @@ public object RouteBuilder {
         return plan
     }
 
-    private fun turned(path: RoutePath, n: Int, grid: TileGrid, plan: List<Turning>): Map<Int, List<Int>> {
+    private fun turned(path: RoutePath, n: Int, grid: TileGrid, plan: List<Turning>, device: Device): Map<Int, List<Int>> {
         val found = sortedMapOf<Int, java.util.SortedSet<Int>>()
         val fullW = (grid.cols * TileGrid.TILE).toDouble()
         val fullH = (grid.rows * TileGrid.TILE).toDouble()
@@ -166,8 +172,8 @@ public object RouteBuilder {
                 val v = when (up) { 0 -> py; 90 -> fullW - px; 180 -> fullH - py; else -> px }
                 val cols = if (up % 180 == 0) grid.cols else grid.rows
                 val rows = if (up % 180 == 0) grid.rows else grid.cols
-                for (r in maxOf(0, floor((v - AHEAD) / size).toInt())..minOf(rows - 1, floor((v + BEHIND) / size).toInt()))
-                    for (c in maxOf(0, floor((u - SIDE) / size).toInt())..minOf(cols - 1, floor((u + SIDE) / size).toInt())) {
+                for (r in maxOf(0, floor((v - device.ahead) / size).toInt())..minOf(rows - 1, floor((v + device.behind) / size).toInt()))
+                    for (c in maxOf(0, floor((u - device.side) / size).toInt())..minOf(cols - 1, floor((u + device.side) / size).toInt())) {
                         val row = when (up) { 0 -> r; 90 -> c; 180 -> grid.rows - 1 - r; else -> grid.rows - 1 - c }
                         val col = when (up) { 0 -> c; 90 -> grid.cols - 1 - r; 180 -> grid.cols - 1 - c; else -> r }
                         found.getOrPut(up) { sortedSetOf() } += row * grid.cols + col
@@ -177,13 +183,14 @@ public object RouteBuilder {
         return found.mapValues { it.value.toList() }
     }
 
-    private fun overview(points: List<Pos>): Overview {
+    private fun overview(points: List<Pos>, device: Device): Overview {
+        val (_, _, w, h) = device.over
         val x0 = points.minOf { it.x }
         val x1 = points.maxOf { it.x }
         val y0 = points.minOf { it.y }
         val y1 = points.maxOf { it.y }
-        val mpp = maxOf((x1 - x0) / (Overview.W - 2 * OVER_PAD), (y1 - y0) / (Overview.H - 2 * OVER_PAD), 0.5)
-        return Overview((x0 + x1) / 2 - mpp * Overview.W / 2, (y0 + y1) / 2 + mpp * Overview.H / 2, mpp)
+        val mpp = maxOf((x1 - x0) / (w - 2 * OVER_PAD), (y1 - y0) / (h - 2 * OVER_PAD), 0.5)
+        return Overview((x0 + x1) / 2 - mpp * w / 2, (y0 + y1) / 2 + mpp * h / 2, mpp, w, h)
     }
 }
 

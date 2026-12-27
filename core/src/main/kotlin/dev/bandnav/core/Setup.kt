@@ -1,10 +1,10 @@
 package dev.bandnav.core
 
-/** When GPS works: all the time, or only while the screen is on. */
-public enum class Gps { ALWAYS, SCREEN }
+/** Where the place comes from: the GPS of the band all the time, or only while the screen is on, or the phone. */
+public enum class Gps { ALWAYS, SCREEN, PHONE }
 
 /** The screens beside the map. */
-public data class Screens(val overview: Boolean = true, val ahead: Boolean = true, val trip: Boolean = true, val settings: Boolean = true)
+public data class Screens(val overview: Boolean = true, val turn: Boolean = true, val ahead: Boolean = true, val trip: Boolean = true, val settings: Boolean = true)
 
 /** Choices of the app that the watchface starts with. */
 public data class Setup(val gps: Gps = Gps.ALWAYS, val vibration: Boolean = true, val screens: Screens = Screens()) {
@@ -13,7 +13,7 @@ public data class Setup(val gps: Gps = Gps.ALWAYS, val vibration: Boolean = true
         require(stamp >= 0) { "the stamp is digits only" }
         "return { stamp = ${TrailmapLua.quoted(stamp.toString())}, map = \"${if (map == MapChoice.NORTH) "north" else "route"}\", " +
             "gps = \"${gps.name.lowercase()}\", vibration = $vibration, " +
-            "screens = { overview = $overview, ahead = $ahead, trip = $trip, settings = $settings } }\n"
+            "screens = { overview = $overview, turn = $turn, ahead = $ahead, trip = $trip, settings = $settings } }\n"
     }
 }
 

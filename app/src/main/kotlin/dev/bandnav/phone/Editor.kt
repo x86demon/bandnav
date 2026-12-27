@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.bandnav.core.Device
 import dev.bandnav.core.Drawn
 import dev.bandnav.core.Eating
 import dev.bandnav.core.FaceBuilder
@@ -67,7 +68,8 @@ class Finished(val route: Saved, val noWeather: Boolean)
 enum class Making { MAP, FORECAST, FILE }
 
 /** One route on its way to a watchface. All state is read by the screen and changed on the main thread. */
-class Editor(private val app: BandNavApp, private val source: Source, private val settings: Settings) {
+/** wish: the device the user has just chosen for this route. */
+class Editor(private val app: BandNavApp, private val source: Source, private val settings: Settings, private val wish: Device? = null) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val folder = File(app.filesDir, "draft")
     private var file = File(folder, "route.gpx")
@@ -79,6 +81,10 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
     var name by mutableStateOf("")
     /** Begins as the user prefers it; changes here belong to this route alone. */
     var look by mutableStateOf(settings.look); private set
+    /** Why the device of a new route is this one. Null: it is not known, and the user has to choose. */
+    var reason by mutableStateOf<Reason?>(null); private set
+    /** The map is made again for another device. */
+    var changing by mutableStateOf(false); private set
     val kmh = settings.kmh
     val direct = settings.direct // sent without Gadgetbridge
 
@@ -133,6 +139,8 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
     val scheme: Scheme get() = Schemes.all.find { it.id == look.scheme } ?: Schemes.dark
 
     init {
+        val paired = try { app.bands.paired().mapNotNull { it.device } } catch (e: SecurityException) { emptyList() }
+        deviceFor(app.hub.current?.device, settings.device, paired)?.let { (device, why) -> look = look.on(device); reason = why }
         scope.launch { open() }
         scope.launch { app.regions.installed.map { all -> all.map { it.id to it.made } }.distinctUntilChanged().drop(1).collect { if (gpx != null) loadMap() } }
     }
@@ -153,10 +161,11 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
                 }
                 file.inputStream().use(GpxReader::read)
             }
-            number = withContext(Dispatchers.IO) { app.routes.number(read) }
-            known = app.routes.find(number)
-            name = known?.name ?: cleanName(read.name?.trim().orEmpty()).ifBlank { "Hike" }
-            known?.let { look = it.look }
+            val made = (source as? Source.Made)?.let { app.routes.find(it.number) }
+            made?.let { look = it.look; reason = Reason.CHOSEN }
+            wish?.let { look = look.on(it); reason = Reason.CHOSEN }
+            identify(read)
+            name = known?.name ?: made?.name ?: withContext(Dispatchers.IO) { app.routes.same(read) }.firstOrNull()?.name ?: cleanName(read.name?.trim().orEmpty()).ifBlank { "Hike" }
             gpx = read
             service = app.settings.weather.title
             loadMap()
@@ -167,6 +176,14 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
         } catch (e: SecurityException) {
             failure = "The other app does not let BandNav read this file. Save it to the phone and open it from there."
         }
+    }
+
+    /** The number of this route on this device. The choices of a watchface that is there already are used again, unless the user is choosing now. */
+    private suspend fun identify(route: Gpx) {
+        val device = look.device
+        number = withContext(Dispatchers.IO) { app.routes.number(route, device) }
+        known = app.routes.find(number)
+        if (gpx == null) known?.let { look = it.look }
     }
 
     /** Other apps may take the file back at any time, so it is copied first. Only files offered by an app are read, never a path. */
@@ -221,7 +238,9 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
                 withoutStreets = cover?.installed.orEmpty().filter { made[it.id]?.streets == null }
                 withoutShops = cover?.installed.orEmpty().filter { made[it.id]?.shops == null }
                 val map = app.regions.near(route.points, cover?.installed.orEmpty().map { it.id })
-                val closest = withContext(Dispatchers.Default) { RouteBuilder.build(route, map) }
+                val wanted = look.device
+                if (changing) identify(route)
+                val closest = withContext(Dispatchers.Default) { RouteBuilder.build(route, map, wanted) }
                 val possible = withContext(Dispatchers.Default) { app.faceFiles.all.fit(closest) }
                 val choice = listOf(look.map, MapChoice.NORTH).firstOrNull { it in possible } ?: look.map
                 val model = possible[choice] ?: closest
@@ -243,6 +262,8 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
             } catch (e: IOException) {
                 problem = "The map could not be read from the phone."
             }
+            if (changing && band?.route?.device != look.device) give(problem ?: "The map could not be read from the phone.")
+            changing = false
         }
     }
 
@@ -275,6 +296,29 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
     /** What the pictures depend on; the other choices are only packed with them. */
     private val Look.pictures get() = listOf(scheme, layers, map)
 
+    /** Another screen needs another map around the route. The device is also the one for the next new routes. */
+    fun choose(device: Device) {
+        settings.device = device
+        reason = Reason.CHOSEN
+        if (device == look.device) return
+        look = look.on(device)
+        if (gpx == null) return
+        changing = true
+        reduced = false
+        pictureWork?.cancel()
+        thumbWork?.cancel()
+        buildWork?.cancel()
+        painter = null
+        tiles.clear()
+        face = null
+        drawn = null
+        parts = null
+        building = 0f
+        buildProblem = null
+        zooms = emptyMap()
+        loadMap()
+    }
+
     fun choose(next: Look) {
         if (next == look) return
         val before = look
@@ -285,11 +329,12 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
             if (zoomed != null) band = BandRoute(zoomed, kmh)
         }
         // The choices for the band are those of the next new route.
-        if (next.withBandOf(before) != next) settings.look = settings.look.withBandOf(next)
+        if (next.withBandOf(before) != next && next.device == settings.look.device) settings.look = settings.look.withBandOf(next)
         // The names are the same person's on every route.
         if (next.favourites != before.favourites) settings.look = settings.look.copy(favourites = next.favourites)
-        if (next.wish != before.wish || zoomed != null) mark()
-        if (next.pictures != before.pictures) band?.let { b -> near?.let { redraw(b.route, it, newRoute = false) } }
+        if (!changing) if (next.wish != before.wish || zoomed != null) mark()
+        // While another device is on its way, the old route must not be built for it.
+        if (next.pictures != before.pictures && !changing) band?.let { b -> near?.let { redraw(b.route, it, newRoute = false) } }
     }
 
     /** The places on the drawn band; the file gets them when it is made. */
@@ -302,7 +347,7 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
     }
 
     /** The band can open a watchface with this map of the route. */
-    fun fits(choice: MapChoice): Boolean = band == null || choice in zooms
+    fun fits(choice: MapChoice): Boolean = band == null || changing || choice in zooms
 
     /** The map is further away than on a short route, so that the band can open it. */
     val zoomedOut get() = band.let { it != null && it.route.tiles.mpp > TileGrid.MPP }
@@ -331,9 +376,9 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
             val (next, first, size) = withContext(Dispatchers.Default) {
                 val pictures = LookPictures(route, near, scheme, wanted)
                 ensureActive()
-                val p = BandPainter(app.faceFiles, pictures, band)
+                val p = BandPainter.of(app.faceFiles, pictures, band)
                 val seen = p.placed(along).associate { ensureActive(); it.id to pictures.tile(it.id) }
-                val assets = app.faceFiles.all.let { a -> (a.lua.values + a.icons.getValue(scheme.base).values).sumOf { it.size.toLong() } }
+                val assets = app.faceFiles.all.let { a -> (a.scripts(route.device).values + a.icons(route.device, scheme.base).values).sumOf { it.size.toLong() } }
                 Triple(p, seen, (assets + OTHER_BYTES) to (pictures.tileSize ?: TILE_BYTES))
             }
             if (drawn == null) parts = size
@@ -384,8 +429,8 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
             waiting?.completeExceptionally(IOException(FaceRules.TOO_LONG))
             return
         }
-        if (!hasMap && !withoutMap) return
-        val id = number.toString()
+        if (!hasMap && !withoutMap) { waiting?.completeExceptionally(IOException("The map is missing.")); return }
+        val id = look.device.id(number)
         buildWork = scope.launch {
             delay(400)
             pictureWork?.join()
@@ -394,7 +439,7 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
                 val setup = look.setup
                 val (pictures, done) = withContext(slow) {
                     val context = currentCoroutineContext()
-                    val builder = FaceBuilder(app.faceFiles.all, AndroidRasteriser)
+                    val builder = FaceBuilder(app.faceFiles.all, AndroidRasteriser, AndroidPen)
                     val pictures = builder.draw(route, near, scheme, wanted.layers, kmh, wanted.map) { share ->
                         context.ensureActive()
                         if (((share * 100).toInt()) != (building * 100).toInt()) building = share
@@ -417,30 +462,34 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
         }
     }
 
+    /** There will be no file now. */
+    private fun give(text: String) { buildProblem = text; waiting?.completeExceptionally(IOException(text)) }
+
     /** Waits for the pictures, packs them, keeps the file with the route and gives back both. The weather is for a file that leaves the phone now. */
     suspend fun finish(weather: Boolean = true): Finished {
         buildProblem?.let { throw IOException(it) }
         making = Making.MAP
         val pictures = drawn ?: CompletableDeferred<Drawn>().also { waiting = it }.await()
         val used = look
-        val id = number.toString()
+        if (pictures.device != used.device || changing) throw IOException("The device was changed. Try again.")
+        val id = used.device.id(number)
         val route = band!!.route
         val picture = painter!!.pictures.overview
         val title = title
-        making = if (used.forecast && weather) Making.FORECAST else Making.FILE
-        val forecast = if (used.forecast && weather) weatherPlace(gpx!!).let { (lat, lon) -> app.fetchForecast(lat, lon) } else null
+        making = if (used.weather && weather) Making.FORECAST else Making.FILE
+        val forecast = if (used.weather && weather) weatherPlace(gpx!!).let { (lat, lon) -> app.fetchForecast(lat, lon) } else null
         making = Making.FILE
         val around = near!!
         val colours = scheme
         val (bytes, stored) = withContext(Dispatchers.Default) {
-            val builder = FaceBuilder(app.faceFiles.all, AndroidRasteriser)
+            val builder = FaceBuilder(app.faceFiles.all, AndroidRasteriser, AndroidPen)
             val marks = Marks.find(route, around.pois, used.wish)
             fun pack(with: Forecast?) = builder.pack(id, "Hike", pictures, used.setup, with, marks = marks)
             var bytes = pack(forecast)
             var stored = forecast != null
             // The weather must not make a file too large.
             if (stored && bytes.size > FaceSize.MAX) { bytes = pack(null); stored = false }
-            FaceRules.problem(bytes)?.let { throw IOException(it) }
+            FaceRules.problem(bytes, used.device)?.let { throw IOException(it) }
             bytes to stored
         }
         val saved = withContext(Dispatchers.IO) {
@@ -450,7 +499,7 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
             app.routes.save(route, file, number, title, used, FacePacker.rename(bytes, title), png, kmh, stored, wide)
         }
         known = saved
-        return Finished(saved, used.forecast && weather && !stored)
+        return Finished(saved, used.weather && weather && !stored)
     }
 
     private companion object {
