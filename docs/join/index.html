@@ -27,7 +27,7 @@ small { color: #55645a }
 </main>
 <script>
 var code = location.hash.slice(1);
-if (/^[A-Za-z0-9_-]{40,}$/.test(code)) document.getElementById("open").href = "bandnav://join/" + code;
+if (/^[A-Za-z0-9_-]{40,}$/.test(code)) document.getElementById("open").href = "intent://join/" + code + "#Intent;scheme=bandnav;package=dev.bandnav.phone;end"; // only BandNav may get the key
 else {
   document.getElementById("open").remove();
   document.getElementById("text").textContent = "This link is not complete. Ask your friend to send it again, or scan the code on their phone.";
