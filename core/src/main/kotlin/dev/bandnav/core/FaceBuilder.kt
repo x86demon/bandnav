@@ -8,6 +8,23 @@ public class FaceAssets(public val lua: Map<String, ByteArray>, public val icons
     /** The icons for this device: compact.lua has no settings and no weather. */
     public fun icons(device: Device, base: Base): Map<String, ByteArray> = icons.getValue(base).let { all -> if (device.layout == Layout.LARGE) all else all.filterKeys { !UNUSED.matches(it) } }
 
+    /**
+     * A finished watchface with the scripts and icons of this version of the app; its maps and the choices in it stay. Null when it has them already,
+     * or when it is too different: then it has to be built again. Throws FaceException unless the file is whole.
+     */
+    public fun renewed(face: ByteArray, scheme: Scheme): ByteArray? {
+        val device = Device.madeFor(face) ?: return null
+        if (device.letters) return null
+        val now = FacePacker.files(face)
+        val map = now["lua/trailmap.lua"]?.decodeToString() ?: return null
+        if (PARTS.any { "\n  $it = " !in map && " $it = " !in map }) return null
+        val new = LinkedHashMap<String, ByteArray>()
+        for ((name, content) in scripts(device) + icons(device, scheme.base)) new["lua/$name"] = content
+        new["lua/theme.lua"] = scheme.theme.toLua().toByteArray()
+        if (device != Device.BAND_9_PRO) new["lua/screen.lua"] = device.toLua().toByteArray()
+        return if (new.all { (name, content) -> now[name]?.contentEquals(content) == true }) null else FacePacker.put(face, new)
+    }
+
     /** Files a watchface of this route can have at most. See FaceSize.FILES. */
     public fun files(route: RouteModel, choice: MapChoice): Int = scripts(route.device).size + icons.keys.maxOf { icons(route.device, it).size } + OTHERS + (if (route.device.letters) LETTERS else 0) + route.maps(choice).pictures
 
@@ -29,6 +46,8 @@ public class FaceAssets(public val lua: Map<String, ByteArray>, public val icons
         const val LETTERS = 352
         val UNUSED = Regex("[sxy][a-z]\\.png")
         val LARGE = setOf("hike.lua", "settings.lua")
+        /** What the scripts need from the map of the route. */
+        val PARTS = listOf("pts", "tiles", "over", "sections", "turns", "total", "mpp", "cols", "rows")
     }
 }
 

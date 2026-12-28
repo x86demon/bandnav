@@ -232,7 +232,8 @@ class ScreensTest {
         rule.waitForIdle()
         settings()
         rule.onNodeWithText("About BandNav").performScrollTo().performClick(); shot("about")
-        rule.onNodeWithText("Weather").performScrollTo(); shot("about-end")
+        assertTrue("the version", shows("Version ${BuildConfig.VERSION_NAME}, build ${BuildConfig.VERSION_CODE}"))
+        rule.onNodeWithText("Credits").performScrollTo().performClick(); rule.onNodeWithText("Weather").performScrollTo(); shot("about-end")
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         rule.waitForIdle()
         assertTrue("back in the settings", shows("Weather source"))
@@ -594,7 +595,7 @@ class ScreensTest {
         wait("the link ends") { said.isNotEmpty() }
         assertTrue("$said", said.single().startsWith("login; start 0; face ") && said.single().endsWith("set 1"))
         script = "full"; send("Not sent"); shot("direct-full")
-        script = "none"; rule.onNodeWithText("Try again").performClick(); wait("no link") { shows("No link to the band", part = true) }; shot("direct-none")
+        script = "none"; rule.onNodeWithText("Try again").performClick(); wait("no link") { shows(BandHub.NO_LINK) }; shot("direct-none")
         rule.onNodeWithText("Close").performClick()
         // The sheet of the band: last values, a link that does not come, then a hike.
         fun pill() = rule.onNodeWithContentDescription("Band").performSemanticsAction(SemanticsActions.OnClick)
@@ -609,9 +610,16 @@ class ScreensTest {
             shadowOf(app).grantPermissions(*asked.requestedPermissions)
             a.onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, IntArray(asked.requestedPermissions.size))
         }
-        wait("no link in the sheet") { shows("No link to the band", part = true) }; shot("band-sheet-none")
+        wait("no link in the sheet") { shows(BandHub.NO_LINK) }; shot("band-sheet-none")
+        // Another app takes the band again and again.
+        val others = shadowOf(app.packageManager)
+        others.installPackage(android.content.pm.PackageInfo().apply { packageName = "nodomain.freeyourgadget.gadgetbridge" })
+        script = "pull"; press("Connect")
+        wait("taken") { shows("Gadgetbridge is using the band") && shows("Force stop Gadgetbridge") }; shot("band-sheet-taken")
+        others.removePackage("nodomain.freeyourgadget.gadgetbridge")
+        press("Disconnect"); wait("off") { shows("Connect") }
         script = "walk"; press("Connect")
-        wait("connected") { shows("Connected. Vibrates at turns.") }; shot("band-sheet-on")
+        wait("connected") { shows("Connected") }; shot("band-sheet-on")
         assertEquals(HikeService::class.java.name, shadowOf(app).nextStartedService.component!!.className)
         rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
         wait("closed") { !shows("Watchfaces") }
@@ -662,7 +670,7 @@ class ScreensTest {
         if (shows("On a hike:", part = true)) rule.onNodeWithText("On a hike:", substring = true).performSemanticsAction(SemanticsActions.OnClick)
         wait("the hike") { shows("km left", part = true) }; drawn("the light map"); shot("hike-real"); more(); shot("hike-open")
         press("End hike"); wait("the end") { app.hub.state.value.connection == Connection.OFF && shows("Routes") }
-        pill(); wait("the sheet") { shows("Connect") }; press("Connect"); wait("connected") { shows("Connected. Vibrates at turns.") }
+        pill(); wait("the sheet") { shows("Connect") }; press("Connect"); wait("connected") { shows("Connected") }
         rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
         scenario.close(); start(dark = false)
         wait("the light one") { shows("81 %") }; shot("band-on")
@@ -742,6 +750,11 @@ class ScreensTest {
             wait("the hike") { shows("km left", part = true) }
             assertTrue("a friend does not have to invite", !shows("Invite"))
             app.hub.finish(); wait("routes") { shows("Routes") }
+            // The scanner, on a phone that does not allow it.
+            rule.onNodeWithContentDescription("Join a hike").performSemanticsAction(SemanticsActions.OnClick); wait("the scanner") { rule.onAllNodesWithContentDescription("Close").fetchSemanticsNodes().isNotEmpty() }
+            scenario.onActivity { a -> shadowOf(a).lastRequestedPermission?.let { asked -> assertEquals(listOf(Manifest.permission.CAMERA), asked.requestedPermissions.toList()); a.onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, IntArray(1) { -1 }) } }
+            wait("no camera") { shows("BandNav may not use the camera") }; shot("scan-refused")
+            rule.onNodeWithContentDescription("Close").performSemanticsAction(SemanticsActions.OnClick); wait("closed") { !shows("Join a hike") }
             // The one who invites.
             press("Start hike"); wait("the start again") { shows("Demo walk") }
             wait("the group of the last hike is over") { !shows("Start and join") }
@@ -752,7 +765,7 @@ class ScreensTest {
             if (!shows("Start and invite")) { flip("Hike together"); wait("invite") { shows("Start and invite") } }
             shot("together-start")
             press("Demo walk"); allow()
-            wait("the code") { app.hub.state.value.walk?.party != null && shows("Scan it with the camera of the other phone.") }
+            wait("the code") { app.hub.state.value.walk?.party != null && shows("Scan it in BandNav on the other phone") }
             val party = app.hub.state.value.walk!!.party!!
             val invite = dev.bandnav.core.Invites.read(party.code)!!
             val group = dev.bandnav.core.Company(invite.key, invite.points[0].lat, invite.points[0].lon)

@@ -1,10 +1,13 @@
 package dev.bandnav.phone
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
+import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -17,6 +20,16 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class Screen { ROUTES, NEW, REGIONS, BROWSE, SETTINGS, ABOUT, HIKE, JOIN }
+
+/** The last invitation, until its hike starts or a day is over: the start can be closed, and the group still waits. */
+class KeptInvite(context: Context) {
+    private val store = context.getSharedPreferences("invite", Context.MODE_PRIVATE)
+    fun keep(number: Int, group: ByteArray) = store.edit { putInt("number", number); putString("group", Base64.encodeToString(group, Base64.NO_WRAP)); putLong("at", System.currentTimeMillis()) }
+    fun of(number: Int): ByteArray? = store.getString("group", null)?.takeIf { store.getInt("number", 0) == number && System.currentTimeMillis() - store.getLong("at", 0) in 0..DAY }?.let { Base64.decode(it, Base64.NO_WRAP) }
+    fun drop() = store.edit { clear() }
+
+    private companion object { const val DAY = 24 * 3600_000L }
+}
 
 class MainModel(application: Application, private val state: SavedStateHandle) : AndroidViewModel(application) {
     val app = application as BandNavApp
@@ -48,9 +61,13 @@ class MainModel(application: Application, private val state: SavedStateHandle) :
         get() = state["secret"]
         set(value) { state["secret"] = value }
 
+    /** An invitation that was not used yet. */
+    val kept = KeptInvite(app)
+
     fun ask(number: Int?, group: ByteArray? = null) {
         starting = number; state["starting"] = number
-        invited = if (number != null && group != null) number to group else null; state["group"] = invited?.second
+        if (number != null && group != null) kept.keep(number, group)
+        invited = number?.let { (group ?: kept.of(it))?.let { g -> number to g } }; state["group"] = invited?.second
     }
 
     /** From a link or a message. A route that is here already needs no second look. */

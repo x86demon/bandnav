@@ -188,8 +188,8 @@ class DirectSender(private val scope: CoroutineScope, private val hub: BandHub, 
             } catch (e: BandGone) {
                 State.Failed(when (e.why) {
                     BandGone.Why.NO_LINK -> NO_LINK
-                    BandGone.Why.SILENT -> "The band stopped answering. Keep it near the phone, then send again."
-                    BandGone.Why.BROKE -> "The link to the band broke. Keep it near the phone, then send again."
+                    BandGone.Why.SILENT -> BandHub.STOPPED
+                    BandGone.Why.BROKE -> "The link broke. Keep the band near the phone and try again."
                 })
             } catch (e: IOException) {
                 State.Failed("The watchface could not be read.")
@@ -218,6 +218,6 @@ class DirectSender(private val scope: CoroutineScope, private val hub: BandHub, 
     }
 
     companion object {
-        const val NO_LINK = "No link to the band. It takes only one app at a time: disconnect it in Gadgetbridge, or pause Mi Fitness. Then send again."
+        const val NO_LINK = BandHub.NO_LINK
     }
 }

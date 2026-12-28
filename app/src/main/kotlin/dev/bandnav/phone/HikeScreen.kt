@@ -220,7 +220,7 @@ fun HikeScreen(state: BandState, walk: Walk, route: Saved, map: HikeMap, files: 
         }
     }
     if (looking) MapLook(map) { looking = false }
-    if (inviting) InviteSheet(route.name, walk.party, now) { invite(false) }
+    if (inviting) InviteSheet(route.name, walk.party, now, usable && state.connection == Connection.OFF, { actions.connect(null) }) { invite(false) }
     if (changing) ChoiceSheet("GPS for the band", { changing = false }) {
         Column(Modifier.padding(horizontal = 22.dp)) { BroadcastChoices(walk.broadcast, settings, route) { settings.broadcast = it; actions.broadcast(it) } }
     }
@@ -245,7 +245,7 @@ private fun SilentFriend(friends: List<Friend>, mine: Double?, now: Long, modifi
     val gap = if (f.along != null && mine != null) ", " + f.copy(offRoute = false).where(mine).replaceFirstChar { it.lowercase() } else ""
     val more = if (silent.size > 1) ". ${silent.size - 1} more" else ""
     Text(
-        "${f.title}: no signal for ${(now - f.at) / 60_000} min$gap$more", modifier.clip(RoundedCornerShape(20.dp)).background(hues.card).clickable(role = Role.Button, onClickLabel = "Hide") { away = away + silent.map { it.id to it.at } }
+        "${f.number} ${f.title}: no signal for ${f.minutes(now)} min$gap$more", modifier.clip(RoundedCornerShape(20.dp)).background(hues.card).clickable(role = Role.Button, onClickLabel = "Hide") { away = away + silent.map { it.id to it.at } }
             .semantics { liveRegion = LiveRegionMode.Polite }.heightIn(min = 44.dp).padding(horizontal = 16.dp, vertical = 11.dp), color = hues.alert, style = Type.strong,
     )
 }
@@ -493,18 +493,19 @@ private fun MapView(map: HikeMap, walk: Walk, settings: Settings, covered: Boole
     }
 }
 
-/** The friends as dots with a letter, and beside each the name and how far along the route they are. */
+/** The friends as dots with their number, or as rings where the place is old, and beside each the name and how far along the route they are. */
 private fun crew(c: android.graphics.Canvas, friends: List<Friend>, mine: Double?, now: Long, d: Float, ground: Int, ink: Int, width: Float, at: (Friend) -> Pair<Float, Float>) {
     val taken = ArrayList<RectF>()
-    friends.withIndex().filter { it.value.lat != null }.sortedBy { !it.value.silent(now) }.forEach { (i, f) ->
+    friends.filter { it.lat != null }.sortedBy { !it.silent(now) }.forEach { f ->
         val (x, y) = at(f)
-        val silent = f.silent(now) && !f.finished
+        val old = f.old(now)
         Dot.color = 0xFFFFFFFF.toInt(); c.drawCircle(x, y, 15.5f * d, Dot)
-        Dot.color = colour(i, silent); c.drawCircle(x, y, 13 * d, Dot)
-        Word.textSize = 15 * d; Word.color = 0xFFFFFFFF.toInt(); Word.textAlign = Paint.Align.CENTER
-        c.drawText(f.letter, x, y + 5.4f * d, Word)
+        Dot.color = f.colour; c.drawCircle(x, y, (if (old) 14.5f else 13f) * d, Dot)
+        if (old) { Dot.color = 0xFFFFFFFF.toInt(); c.drawCircle(x, y, 10.5f * d, Dot) }
+        Word.textSize = 15 * d; Word.color = if (old) f.colour else 0xFFFFFFFF.toInt(); Word.textAlign = Paint.Align.CENTER
+        c.drawText("${f.number}", x, y + 5.4f * d, Word)
         val gap = if (f.along != null && mine != null) abs(f.along - mine) else null
-        val text = if (gap == null || gap < 15) f.title else "${f.title} ${BandRoute.metres(gap)}"
+        val text = (if (gap == null || gap < 15) f.title else "${f.title} ${BandRoute.metres(gap)}") + if (old) ", ${f.minutes(now)} min ago" else ""
         Word.textSize = 13.5f * d; Word.textAlign = Paint.Align.LEFT
         val long = Word.measureText(text) + 14 * d
         // On the other side where the screen ends, and below another name that is there already.

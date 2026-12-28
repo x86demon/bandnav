@@ -1,11 +1,15 @@
 package dev.bandnav.phone
 
+import android.util.Log
 import dev.bandnav.core.Company
 import dev.bandnav.core.FaceRoute
 import dev.bandnav.core.Follower
 import dev.bandnav.core.Heard
+import dev.bandnav.core.PhonePlace
 import dev.bandnav.core.Shared
 import dev.bandnav.core.along
+import kotlin.math.cos
+import kotlin.math.hypot
 
 /** Sends short messages to every phone around, and hears theirs. */
 interface Radio {
@@ -20,9 +24,11 @@ interface Radio {
 /** What a hike together starts with: the secret of the group, and how the others see you. */
 class Together(val key: ByteArray, val name: String)
 
-/** Somebody of the group. The place is null until their phone knows it. at: when the last news was true, in milliseconds since the phone started. */
-data class Friend(val id: Int, val name: String?, val lat: Double?, val lon: Double?, val along: Double?, val offRoute: Boolean, val finished: Boolean, val at: Long) {
+/** Somebody of the group. number: from 1, the same for the whole hike, on this phone and on its band. The place is null until their phone knows it. at: when the last news was true, in milliseconds since the phone started. */
+data class Friend(val id: Int, val number: Int, val name: String?, val lat: Double?, val lon: Double?, val along: Double?, val offRoute: Boolean, val finished: Boolean, val at: Long) {
     val title get() = name ?: "Somebody"
+    /** They have walked on since. */
+    fun old(now: Long) = now - at > OLD && !finished
     fun silent(now: Long) = now - at > SILENT
 
     /** Where they are for somebody at this distance from the start: "110 m ahead". */
@@ -35,6 +41,7 @@ data class Friend(val id: Int, val name: String?, val lat: Double?, val lon: Dou
     }
 
     companion object {
+        const val OLD = 60_000L
         const val SILENT = 180_000L
         private const val NEAR = 15
     }
@@ -52,7 +59,7 @@ class Team(
     private val time: () -> Long, private val since: () -> Long, private val news: (List<Friend>, String?) -> Unit,
 ) {
     /** placeSaid, nameSaid: when this phone passed it on last, as a number that grows. */
-    private class Known(var friend: Friend, var place: Heard.Place? = null, var name: Heard.Name? = null, var placeSaid: Int = 0, var nameSaid: Int = 0)
+    private class Known(var friend: Friend, val first: Long, var place: Heard.Place? = null, var name: Heard.Name? = null, var placeSaid: Int = 0, var nameSaid: Int = 0)
 
     private val company = Company(together.key, first.first, first.second)
     private val myName = together.name
@@ -67,6 +74,12 @@ class Team(
     private var met = false
     private var quarter: Long? = null
     private var over = false
+    private var ownSaid: Long? = null
+    /** Messages about this phone in a row. */
+    private var own = 0
+    private val began = since()
+    /** Entries that a new one of the same person replaced, and the time of their last news. */
+    private val gone = HashMap<Int, Long>()
 
     /** A new place of this phone. */
     fun at(lat: Double, lon: Double, s: Follower.Step) {
@@ -89,32 +102,50 @@ class Team(
             problem = radio.start(company.tags(clock), ::heard)
             if (problem != before) tell()
         }
+        twins(now)
         if (!radio.ready) return
         spoke = now
         val near = known.values.filter { now - it.friend.at < PASS }
         val place = myPlace?.let { (at, p) -> company.place(me, at, p, clock) }
         val name = company.name(me, clock, myName)
-        // By turns: my place, then something else. A new face hears my name at once, and a new name is passed on at once.
+        // By turns: my place, then something else. With the screen off there is a turn only with each place of the GPS: then mine goes first,
+        // and the others wait for up to three, or for one when there are places to pass on. A new face hears my name at once, and a new name is passed on at once.
         val places = near.filter { it.place != null }.sortedBy { it.placeSaid }
         val names = near.filter { it.name != null }.sortedBy { it.nameSaid }
         fun placeOf(k: Known) = company.again(k.place!!, clock)
         fun nameOf(k: Known) = company.again(k.name!!, clock)
-        val next = if (place != null && turn++ % 2 == 0) place else {
+        val late = ownSaid.let { it == null || now - it >= OWN }
+        val mine = place != null && !met && if (late) (if (places.size > 1) 1 else 3) > own else turn++ % 2 == 0
+        val next = if (mine) place!!.also { ownSaid = now; own++; Log.i("BandNav", "group: own place said, ${clock - myPlace!!.first} s old") } else {
+            own = 0
             val n = other++
             val k = names.firstOrNull()
             when {
                 met -> name.also { met = false }
                 k?.nameSaid == 0 -> nameOf(k.also { it.nameSaid = ++said })
-                n % 2 == 1 && places.isNotEmpty() -> placeOf(places[0].also { it.placeSaid = ++said })
-                k != null && n / 2 % 2 == 1 -> nameOf(k.also { it.nameSaid = ++said })
+                n % 4 != 0 && places.isNotEmpty() -> placeOf(places[0].also { it.placeSaid = ++said })
+                k != null && n / 4 % 2 == 1 -> nameOf(k.also { it.nameSaid = ++said })
                 else -> name
             }
         }
         // All of a large group do not fit at once; then the others take turns.
         val others = places.map { { placeOf(it) } } + names.map { { nameOf(it) } }
         val shift = if (others.isEmpty()) 0 else other % others.size
-        val own = listOfNotNull(place, name)
-        radio.say(next, own + (others.drop(shift) + others.take(shift)).take(AT_ONCE - own.size).map { it() })
+        val self = listOfNotNull(place, name)
+        radio.say(next, self + (others.drop(shift) + others.take(shift)).take(AT_ONCE - self.size).map { it() })
+    }
+
+    /** Somebody who starts BandNav again comes back as somebody new. They get their old number, and nobody is missing. My own old entry goes too. */
+    private fun twins(now: Long) {
+        for (old in known.values.filter { it.name != null && it.friend.old(now) }) {
+            val name = old.name!!.name
+            val again = known.values.find { it !== old && it.name?.name.equals(name, ignoreCase = true) && !it.friend.old(now) && it.first > old.friend.at } // two at one time are two people
+            if (again == null && !(name.equals(myName, ignoreCase = true) && old.friend.at < began)) continue
+            again?.let { it.friend = it.friend.copy(number = old.friend.number) }
+            known.remove(old.friend.id)
+            gone[old.friend.id] = maxOf(old.place?.time ?: 0, old.name!!.time)
+            tell()
+        }
     }
 
     private fun heard(bytes: ByteArray) {
@@ -122,14 +153,15 @@ class Team(
         val clock = time() / 1000
         for (from in 0..bytes.size - Company.SIZE step Company.SIZE) {
             val m = company.read(bytes.copyOfRange(from, from + Company.SIZE), clock) ?: continue
-            if (m.id == me) continue
+            if (m.id == me || m.time <= (gone[m.id] ?: 0)) continue
             // The age comes from the message, not from its arrival: others may have carried it for a while.
             val at = since() - maxOf(0, time() - m.time * 1000)
-            val k = known[m.id] ?: if (known.size >= MOST) continue else Known(Friend(m.id, null, null, null, null, false, false, at)).also { known[m.id] = it; met = true }
+            val k = known[m.id] ?: if (known.size >= MOST) continue else Known(Friend(m.id, (known.values.maxOfOrNull { it.friend.number } ?: 0) + 1, null, null, null, null, false, false, at), since()).also { known[m.id] = it; met = true }
             when (m) {
                 is Heard.Place -> {
                     if (m.time <= (k.place?.time ?: 0)) continue
                     k.place = m
+                    Log.i("BandNav", "group: place of ${k.friend.number} heard, ${clock - m.time} s old")
                     k.friend = k.friend.copy(lat = m.place.lat, lon = m.place.lon, along = route.along(m.place), offRoute = m.place.offRoute, finished = m.place.finished, at = at)
                 }
                 is Heard.Name -> {
@@ -151,6 +183,8 @@ class Team(
 
     companion object {
         const val EVERY = 5000L
+        /** My place is never said more seldom than the GPS gives it with the screen off. */
+        private const val OWN = 15_000L
         private const val AGAIN = 20_000L
         /** Older news are not passed on. Everybody sees how old they are. */
         private const val PASS = 900_000L
@@ -158,6 +192,42 @@ class Team(
         private const val AT_ONCE = 7
         private const val FINISH = 20
     }
+}
+
+/** Who is out of reach, and what the band knows of it: it hears only of those. at, now: milliseconds since the phone started. */
+class Absent {
+    /** lat is null when the friend is back. */
+    class News(val number: Int, val lat: Double?, val lon: Double?, val at: Long)
+
+    private val lost = HashSet<Int>()
+    private val told = HashMap<Int, Pair<News, Long>>()
+    /** Told, but the band may have lost it. */
+    private val unsure = HashSet<Int>()
+    /** The band shows somebody. */
+    val any get() = told.isNotEmpty()
+
+    /** What the band has to be told next, or null. ready: since when this phone hears others; silence before that says nothing. */
+    fun next(friends: List<Friend>, now: Long, ready: Long = 0): News? {
+        // The band can tell only so many apart. Somebody at the edge of the reach is not back with every old message.
+        val all = friends.filter { it.number <= PhonePlace.FRIENDS && it.lat != null && it.lon != null && it.name != null }.associateBy { it.number }
+        for (f in all.values) if (f.finished || !f.old(now)) lost -= f.number else if (f.silent(now) && now - ready > Friend.SILENT) lost += f.number
+        lost.retainAll(all.keys)
+        fun news(f: Friend) = News(f.number, f.lat, f.lon, f.at)
+        lost.filter { it !in told }.minOrNull()?.let { return news(all.getValue(it)) }
+        told.keys.filter { it !in lost }.minOrNull()?.let { return News(it, null, null, now) }
+        // A place that others passed on. Each message opens the watchface anew, so only a real change counts.
+        return lost.find { n -> n in unsure || told.getValue(n).let { (last, at) -> now - at > AGAIN && far(last, all.getValue(n)) } }?.let { news(all.getValue(it)) }
+    }
+
+    fun told(n: News, now: Long) { unsure -= n.number; if (n.lat == null) told -= n.number else told[n.number] = n to now }
+    /** The link broke. The band may still show them, so who is back has to be taken back too. */
+    fun doubt() { unsure += told.keys }
+    /** The band shows nobody any more. */
+    fun cleared() { told.clear(); unsure.clear() }
+
+    private fun far(a: News, b: Friend) = hypot((a.lat!! - b.lat!!) * 111_320, (a.lon!! - b.lon!!) * 111_320 * cos(Math.toRadians(b.lat))) >= FAR
+
+    private companion object { const val AGAIN = 600_000L; const val FAR = 200 }
 }
 
 /** How many of the group, you included, are past a place on the route. Those who are silent count with their last place. */

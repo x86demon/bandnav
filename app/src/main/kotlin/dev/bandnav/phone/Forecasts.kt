@@ -1,10 +1,13 @@
 package dev.bandnav.phone
 
 import android.content.Context
+import android.util.Log
 import androidx.core.content.edit
 import dev.bandnav.core.FaceBuilder
+import dev.bandnav.core.FaceException
 import dev.bandnav.core.Forecast
 import dev.bandnav.core.GpxReader
+import dev.bandnav.core.Schemes
 import dev.bandnav.core.Sky
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -15,6 +18,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.time.ZoneId
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -71,6 +75,15 @@ suspend fun BandNavApp.fetchForecast(lat: Double, lon: Double, wait: Long = FORE
     } finally {
         answer.cancel()
     }
+}
+
+/** A route that was built with an earlier version of the app gets the watchface of this one before it is sent or saved. One that cannot take it stays as it was. */
+suspend fun BandNavApp.renew(route: Saved) = withContext(Dispatchers.IO) {
+    try {
+        val scheme = Schemes.all.find { it.id == route.look.scheme } ?: return@withContext
+        val face = faceFiles.all.renewed(routes.face(route).readBytes(), scheme) ?: return@withContext
+        if (FaceRules.problem(face, route.look.device) == null) { routes.renew(route.number, face); Log.i("BandNav", "watchface renewed, ${face.size} bytes") }
+    } catch (e: IOException) { /* what is wrong with the file is told right after this */ } catch (e: FaceException) { /* the same */ }
 }
 
 /**

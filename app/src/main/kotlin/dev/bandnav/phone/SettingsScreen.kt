@@ -105,7 +105,7 @@ fun SettingsScreen(settings: Settings, keys: Keys, bandKey: BandKey, test: suspe
             GroupTitle("App")
             Group {
                 line { Column { IconLine(Icons.moon, "Appearance"); Choice(Appearance.entries.map { it to it.title }, settings.appearance, Modifier.padding(top = 9.dp, bottom = 4.dp)) { settings.appearance = it } } }
-                row(Icons.info, "About BandNav", "Privacy, map data and credits", about)
+                row(Icons.info, "About BandNav", "Version, privacy and credits", about)
             }
         }
     }

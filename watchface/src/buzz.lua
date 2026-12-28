@@ -4,7 +4,7 @@ M.__index = M
 local WARN_M = 40    -- before a turn or a change of trail
 local FINISH_M = 20
 local BACK_M = 25    -- so close to the route again: only then the next time away counts as new
-M.TURN, M.TRAIL, M.OFF, M.FINISH = "NOTIFICATION", "SUCCESS", "FAILED", "TARGET_DONE"
+M.TURN, M.TRAIL, M.OFF, M.FINISH, M.FRIEND = "NOTIFICATION", "SUCCESS", "FAILED", "TARGET_DONE", "HEALTH_ALERT"
 
 local AGAIN_M = 150  -- so far before a place again: only then it is announced once more
 

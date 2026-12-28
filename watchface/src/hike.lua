@@ -137,6 +137,7 @@ local function show_row(icon, name, value, quiet, way)
   hide(m_way, not way)
   if way then src(m_way, "j" .. way) end
 end
+phone.friends = require("friends").new(setup.stamp, view, box, text, { 26, 122, W - 26 }, function() return set.vibration end)
 -- The panel above the bar: the climb, or one line that says why there is none.
 local HILLS = #legs > 0
 local PANEL_H = HILLS and 116 or 56
@@ -226,6 +227,7 @@ local function draw_map(x, y, up, my)
   end
   for i = 1, #pool do hide(pool[i], not (shown[i] and want[shown[i]])) end
   draw_signs(left, top, up)
+  phone.friends:draw(os.time(), function(a, b) local px, py = pixels(a, b, up); return px - left, py - top end, MX, my, phone.friends.bottom)
 end
 
 -- 2. Overview: the whole route in one picture and where you are.
@@ -403,7 +405,7 @@ if dm_ok and type(dataman) == "table" then
   if not demo_ok then pcall(dataman.subscribe, "healthStepCount", root, function(_, v) steps = type(v) == "number" and v / 256 or nil end) end
 end
 
--- Sensors stay open while the screen is off, unless the settings say otherwise: a new GPS search takes about 26 s.
+-- GPS stays open while the screen is off, unless the settings say otherwise: a new search takes about 26 s. The compass closes, because nobody looks.
 local gps, compass, read_gps
 do
 local gps_raw
@@ -425,10 +427,11 @@ local function read_compass()
   local a = string.unpack("<f", data, 13)
   if a == a and a >= 0 and a <= 360 then heading, compass_on = a, true end
 end
-local function close_sensors()
-  if gps then pcall(gps.close, gps) end
+-- keep: GPS goes on. Until the compass answers again, the arrow stays as it was, and the direction does not count for a turn.
+local function close_sensors(keep)
+  if gps and not keep then pcall(gps.close, gps); gps = nil end
   if compass then pcall(compass.close, compass) end
-  gps, compass = nil, nil
+  compass, compass_on = nil, false
 end
 
 -- Before the first position, and far from the route, the screens show the plan from the start.
@@ -453,6 +456,7 @@ draw[1] = function(now, live, x, y)
   -- While the position still jumps, the side stays as long as its pictures fill the screen.
   if x and not steady and not demo_ok and shown_up and shown_up ~= up and set.map == "route" and select(2, view_of(x, y, shown_up, my)) then up, facing = shown_up, shown_up end
   shown_up = x and up or nil
+  phone.friends.bottom = panel_on and BAR_Y - PANEL_H - 22 or 380
   draw_map(x or map.pts[1][1], y or map.pts[1][2], up, my)
   hide(marker, x == nil)
   put(marker, { y = my - 24 })
@@ -594,6 +598,7 @@ local function show()
     else
       local lat, lon = read_gps()
       if lat then px, py = trail.to_xy(map, lat, lon); age = 0 end
+      phone:next(now) -- only for friends who are out of reach
     end
     read_compass()
     r = located or plan
@@ -633,6 +638,10 @@ local function show()
     elseif searching and not live and now >= searching then caption = "GPS search " .. now - searching .. " s" end
   end
   local x, y = pos and pos[1], pos and pos[2]
+  do
+    local who, far = phone.friends:news(now, pos)
+    if who then caption = who .. (far and ", " .. trail.metres(far) or "") end
+  end
   if r.off > FAR_M then caption = "Route is " .. trail.metres(r.off) .. " away"; r, x, y = plan, nil, nil end
   if set.gps == "phone" and not demo_ok then src(gps_i, pos == nil and "cs" or live and "cg" or "cy")
   else src(gps_i, pos == nil and "is" or live and "ig" or "iy") end
@@ -675,7 +684,7 @@ for _, b in ipairs(buttons) do
       if set.gps ~= "screen" then -- the place comes from somewhere else now
         close_sensors() -- the ones still needed open again at once
         fixed_at, searching, steady = nil, os.time(), false
-        settling:reset(); phone:wake(os.time())
+        settling:reset(); phone:again(os.time())
       end
       walked, counted = walk.new(), nil -- not measured all the time, so it begins again
     else
@@ -701,7 +710,7 @@ end }
 safe_show()
 function face.pause()
   timer:pause()
-  if set.gps ~= "always" then close_sensors() end
+  close_sensors(set.gps == "always")
 end
 function face.resume()
   phone:wake(os.time())

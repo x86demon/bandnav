@@ -32,7 +32,7 @@ class CompassTest {
     }
 
     @Test fun shortReasons() {
-        assertEquals("Another app may be using it", reason("No link to the band. It takes only one app at a time: disconnect it in Gadgetbridge, or pause Mi Fitness."))
+        assertEquals("Another app may be using it", reason(BandHub.NO_LINK))
         assertEquals("Not paired, or Bluetooth is off", reason(BandHub.NO_BAND))
         assertEquals("The band was out of reach for an hour.", reason("The band was out of reach for an hour."))
     }

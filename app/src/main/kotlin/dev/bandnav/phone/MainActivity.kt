@@ -115,6 +115,7 @@ class MainActivity : ComponentActivity() {
         var noGadgetbridge by rememberSaveable { mutableStateOf<Int?>(null) }
         var saving by rememberSaveable { mutableStateOf<Int?>(null) }
         var savingNote by rememberSaveable { mutableStateOf<String?>(null) }
+        var scanning by rememberSaveable { mutableStateOf(false) }
 
         val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) model.open(uri) }
         val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -183,6 +184,8 @@ class MainActivity : ComponentActivity() {
         val hikePermits = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { setout?.let(::setOut); setout = null }
         fun startHike(s: Setout) {
             model.ask(null)
+            // Used, or not wanted. A demo walk before the hike does not count.
+            if (!s.demo && model.kept.of(s.route.number) != null) model.kept.drop()
             val missing = listOfNotNull(
                 Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, if (usable) Manifest.permission.BLUETOOTH_CONNECT else null, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null,
             ).plus(if (s.together != null) BleRadio.PERMISSIONS else emptyList()).filter { !allowed(it) }
@@ -233,7 +236,7 @@ class MainActivity : ComponentActivity() {
                         open = { model.open(it.number) }, send = { send(it) }, save = { save(it) },
                         rename = { r, name -> background { app.routes.rename(r.number, cleanName(name)) } }, delete = { r -> if (band.walk?.number == r.number) app.hub.finish(); background { app.routes.delete(r.number) } },
                         weather = model::weatherFor, sendAll = ::sendAll, hike = { if (band.walk?.number == it.number) model.tab(Screen.HIKE) else model.ask(it.number) },
-                    ))
+                    )) { scanning = true }
                     Screen.NEW -> editor?.let { EditorScreen(it, jobs, app.regions, busy, band, model::back, ::choose, { finish { send(it.route, true, if (it.noWeather) noWeather("Sent") else null) } }, { finish(weather = false) { say("Saved in Routes") } }) }
                     Screen.JOIN -> editor?.let { JoinScreen(it, jobs, app.regions, busy, model::back) { finish(weather = false) { done -> model.joined(done.route.number) } } }
                     Screen.REGIONS -> RegionsScreen(app.regions, installed, jobs, model::tab) { model.go(Screen.BROWSE) }
@@ -250,6 +253,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (scanning) ScanScreen({ scanning = false }) { scanning = false; invitation(it) }
         model.starting?.let(app.routes::find)?.let { StartSheet(it, app.settings, usable, model.invited?.takeIf { i -> i.first == it.number }?.second, { model.ask(null) }, ::startHike) }
         DirectDialog(model.direct, ::connect, { model.direct.stop(); last?.let(::sendDirect) }, model::open) {
             // The other band is let go first; then only bands of the right kind are asked.
@@ -280,6 +284,7 @@ class MainActivity : ComponentActivity() {
         checking = true
         lifecycleScope.launch {
             try {
+                if (!fresh) for (r in routes) model.app.renew(r)
                 val told = if (fresh) note else routes.map { model.app.freshForecast(it, verb) }.firstNotNullOfOrNull { it }
                 val kept = routes.map { model.app.routes.find(it.number) ?: it }
                 val problem = withContext(Dispatchers.IO) {

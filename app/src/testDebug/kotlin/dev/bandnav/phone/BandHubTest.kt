@@ -8,7 +8,10 @@ import android.location.LocationManager
 import android.os.Looper
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
+import dev.bandnav.core.Company
 import dev.bandnav.core.FacePacker
+import dev.bandnav.core.Invites
+import dev.bandnav.core.Shared
 import dev.bandnav.core.TrailmapLua
 import org.junit.After
 import org.junit.Assert.*
@@ -305,7 +308,7 @@ class BandHubTest {
         mode = "none"
         app.hub.connect()
         wait("no link") { state.connection == Connection.OFF && state.problem != null }
-        assertTrue(state.problem!!, "No link to the band" in state.problem!!)
+        assertEquals(BandHub.NO_LINK, state.problem)
         mode = "walk"
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(30))
         assertTrue("not tried again", processes.isEmpty())
@@ -322,6 +325,80 @@ class BandHubTest {
         assertEquals(1, processes.size)
         assertEquals(Connection.OFF, state.connection)
         assertTrue("no GPS any more", shadowOf(manager).getLocationRequests(LocationManager.GPS_PROVIDER).isEmpty())
+    }
+
+    /** Only who is out of reach goes to the band, with either GPS. */
+    @Test fun aLostFriend() {
+        var heard: ((ByteArray) -> Unit)? = null
+        app.radio = { object : Radio {
+            override fun start(tags: List<ByteArray>, heard2: (ByteArray) -> Unit): String? { heard = heard2; return null }
+            override fun say(next: ByteArray, all: List<ByteArray>) {}
+            override val ready get() = heard != null
+            override fun stop() { heard = null }
+        } }
+        app.settings.refresh = 10
+        for ((i, broadcast) in listOf(false, true).withIndex()) {
+            app.hub.start(number, broadcast, together = Together(ByteArray(16) { 5 }, "Marek"))
+            app.hub.connect()
+            wait("connected") { state.connection == Connection.ON && state.route == number && state.facts?.weather != null && state.walk?.party != null && heard != null }
+            val invite = Invites.read(state.walk!!.party!!.code)!!
+            val group = Company(invite.key, invite.points[0].lat, invite.points[0].lon)
+            var time = System.currentTimeMillis() / 1000
+            fun anna(s: Double) { val p = Hike.route.path.at(s); val g = Hike.route.ground; heard!!(group.place(1, ++time, Shared(g.lat0 + p.y / 111320.0, g.lon0 + p.x / g.kx, s / Hike.route.metres, false, false))) }
+            heard!!(group.name(1, time, "Anna"))
+            for (k in 0..8) { anna(300.0 + 12 * k); at(300.0 + 12 * k) }
+            for (k in 9..36) at(300.0 + 12 * k) // more than four minutes without her
+            settle(); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(8)); settle()
+            for (k in 37..40) at(300.0 + 12 * k)
+            anna(780.0); at(792.0); settle(); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(8)); settle()
+            for (k in 42..45) { anna(300.0 + 12 * k); at(300.0 + 12 * k) }
+            app.hub.finish()
+            wait("the end") { state.connection == Connection.OFF && !processes[i].isAlive }
+            val log = said(i).split("; ")
+            assertEquals("the band has its weather at the end: $log", "hours -9", log.last())
+            println("broadcast $broadcast: $log")
+            fun friend(l: String): Boolean { if (!l.startsWith("place")) return false; val (a, u, t, h) = l.drop(6).split("/").map { it.toInt() }; return h % 100 == (3 * a + 7 * u + 11 * t + 13 * (h / 100) + 89) % 97 }
+            val about = log.indices.filter { friend(log[it]) }
+            if (broadcast) {
+                assertEquals("lost and back: $log", 2, about.size)
+                assertTrue("$log", about.all { log[it + 1] == "wake" } && log.count { it.startsWith("place") } > 10)
+            } else {
+                assertEquals("lost and back: $log", 2, about.size)
+                assertTrue("$log", about.all { log[it + 1] == "wake" })
+                assertTrue("the weather is back with her: $log", log.drop(about[1]).any { it.startsWith("weather") })
+                assertEquals("no other place: $log", 2, log.count { it.startsWith("place") })
+            }
+        }
+    }
+
+    /** The band is free of the hike before when the next one starts, also when nobody ended it. */
+    @Test fun theNextHikeStartsClean() {
+        app.settings.refresh = 10
+        app.hub.start(number, broadcast = true)
+        app.hub.connect()
+        wait("connected") { state.connection == Connection.ON && state.route == number && state.facts?.weather != null }
+        for (k in 0..3) at(300.0 + 12 * k)
+        wait("a place") { state.placed != null }
+        app.hub.start(number, broadcast = false)
+        wait("no place") { state.placed == null }
+        settle()
+        app.hub.finish()
+        wait("the end") { state.connection == Connection.OFF && !processes[0].isAlive }
+        val log = said(0).split("; ")
+        val last = log.indexOfLast { it.startsWith("place") }
+        assertTrue("the hike before is over, then comes the weather: $log", log.take(last).any { it.startsWith("place") } && log.drop(last).any { it.startsWith("weather") })
+    }
+
+    @Test fun anotherAppTakesTheBand() {
+        mode = "cut"
+        app.hub.connect()
+        wait("seen") { state.taken }
+        val tries = processes.size
+        assertTrue("$tries", tries in 2..4)
+        repeat(20) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1)); Thread.sleep(20) }
+        assertTrue("BandNav does not fight for it: ${processes.size - tries} more in 20 s", processes.size - tries <= 2)
+        mode = "walk"
+        wait("a link that stays") { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1)); state.connection == Connection.ON && !state.taken }
     }
 
     @Test fun withoutTheLocation() {

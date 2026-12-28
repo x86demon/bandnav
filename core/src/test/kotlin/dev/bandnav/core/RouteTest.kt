@@ -22,7 +22,7 @@ class RouteTest {
         for (d in listOf("src", "tests")) File(Reference.hike, d).copyRecursively(File(dir, d))
         File(Reference.work, "dark").copyRecursively(File(dir, "work/dark")) // the walk checks that each tile is there
         File(dir, "work/trailmap.lua").writeText(TrailmapLua.write(Reference.route))
-        for (test in listOf("test_trail", "test_walk")) println("$test: " + run(dir, "lua", "tests/$test.lua").trim().lines().last())
+        for (test in listOf("test_trail", "test_walk", "test_parts", "test_friends")) println("$test: " + run(dir, "lua", "tests/$test.lua").trim().lines().last())
     }
 
     private fun line(vararg p: Triple<Double, Double, Double?>) = Gpx(null, p.map { GpxPoint(it.first, it.second, it.third) })

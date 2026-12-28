@@ -15,7 +15,7 @@ android {
         applicationId = "dev.bandnav.phone"
         minSdk = 31
         targetSdk = 36
-        versionCode = 25
+        versionCode = 28
         versionName = "0.10-test"
     }
     // The key of the releases is not in the repository. BANDNAV_SIGNING names a file with storeFile, storePassword and keyAlias; without it the release stays unsigned.
@@ -72,6 +72,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("com.google.zxing:core:3.5.3") // the code of an invitation
+    for (part in listOf("camera2", "lifecycle", "view")) implementation("androidx.camera:camera-$part:1.5.0") // to scan it
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")
     testImplementation(platform("androidx.compose:compose-bom:2025.10.00"))

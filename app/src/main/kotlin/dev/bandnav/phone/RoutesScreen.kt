@@ -82,7 +82,7 @@ class RouteActions(val open: (Saved) -> Unit, val send: (Saved) -> Unit, val sav
 
 /** band is null when Gadgetbridge does the sending. walk: the route of the hike that is going on, and the next turn. */
 @Composable
-fun RoutesScreen(routes: List<Saved>, sent: Int?, jobs: List<Job>, store: RouteStore, weather: WeatherModel, band: BandState?, walk: Pair<Int, String?>?, link: BandActions, places: () -> PlaceSearch, pick: () -> Unit, go: (Screen) -> Unit, actions: RouteActions) {
+fun RoutesScreen(routes: List<Saved>, sent: Int?, jobs: List<Job>, store: RouteStore, weather: WeatherModel, band: BandState?, walk: Pair<Int, String?>?, link: BandActions, places: () -> PlaceSearch, pick: () -> Unit, go: (Screen) -> Unit, actions: RouteActions, scan: () -> Unit = {}) {
     val h = hues
     val context = LocalContext.current
     var choosing by rememberSaveable { mutableStateOf(false) }
@@ -113,7 +113,10 @@ fun RoutesScreen(routes: List<Saved>, sent: Int?, jobs: List<Job>, store: RouteS
     val choose = if (band != null && routes.size > 1) ({ r: Saved -> several = listOf(r.number) }) else null
     Box(Modifier.fillMaxSize().background(h.ground)) {
         Column(Modifier.fillMaxSize()) {
-            PageTitle("Routes") { if (band != null) BandPill(band) { linking = true } }
+            PageTitle("Routes") {
+                if (walk == null) SoftIcon(Icons.scan, "Join a hike", action = scan)
+                if (band != null) BandPill(band) { linking = true }
+            }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 128.dp)) {
                 walk?.let { (number, next) -> routes.find { it.number == number }?.let { r ->
                     item("hike") {

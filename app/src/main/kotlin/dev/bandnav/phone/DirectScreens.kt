@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -76,7 +77,7 @@ fun BandPill(band: BandState, open: () -> Unit) = LimitedText(1.3f) {
         else Icon(Icons.band, null, Modifier.size(22.dp), if (on) h.tint else h.muted)
         Text(when (band.connection) {
             Connection.ON -> band.facts?.battery?.let { "$it %" } ?: "Connected"
-            Connection.AWAY -> "Out of reach"
+            Connection.AWAY -> if (band.taken) "Not connected" else "Out of reach"
             Connection.CONNECTING -> "Connecting"
             Connection.OFF -> "Not connected"
         }, color = if (on) h.ink else h.muted, style = Type.label, maxLines = 1)
@@ -92,36 +93,48 @@ fun BandSheet(band: BandState, routes: List<Saved>, actions: BandActions, close:
     Column(Modifier.padding(horizontal = 22.dp), Arrangement.spacedBy(14.dp)) {
         Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(10.dp)) {
             when (band.connection) {
-                Connection.ON -> if (!band.alerts) Note(Icons.warning, "Connected, but without turn alerts: they need the precise location of the phone, and location switched on.", h.alert)
-                    else if (route == null) Note(Icons.info, "Connected. For turn alerts choose a watchface of BandNav on the band.")
-                    else Note(Icons.check, "Connected. Vibrates at turns.", h.tint)
-                Connection.AWAY -> Note(Icons.info, "Out of reach. BandNav keeps trying. The band navigates alone.")
-                Connection.CONNECTING -> Note(Icons.band, "Connecting. Keep the band near the phone.")
-                Connection.OFF -> {
-                    Text("Not connected. The band navigates alone.")
-                    if (band.problem == null) Text("Connect it to feel turns while its screen is dark. The phone then uses its GPS. First pause Mi Fitness, or disconnect the band in Gadgetbridge.", color = h.muted)
+                Connection.ON -> {
+                    Note(Icons.check, "Connected", h.tint)
+                    if (!band.alerts) Note(Icons.warning, "No turn alerts: location is off, or not allowed", h.alert)
+                    else if (route == null) Note(Icons.info, "For turn alerts, show a BandNav watchface")
+                }
+                Connection.AWAY -> if (!band.taken) Note(Icons.bandOff, "Out of reach, retrying…")
+                Connection.CONNECTING -> Note(Icons.band, "Connecting…")
+                Connection.OFF -> if (band.problem == null) Column {
+                    Text("Not connected", style = Type.strong)
+                    Text("Needed only for turn alerts", color = h.muted, style = Type.small)
                 }
             }
-            band.problem?.let { Note(Icons.warning, it, h.alert) }
-            if (route?.look?.source == Gps.SCREEN && band.connection != Connection.OFF) Note(Icons.info, "On the band, set GPS to \"Always on\". Otherwise it needs half a minute to find itself before it can vibrate.")
+            Rivals(band)
+            if (route?.look?.source == Gps.SCREEN && band.connection == Connection.ON) Note(Icons.info, "Better alerts: on the band, set GPS to \"Always on\"")
         }
-        if (band.connection == Connection.ON && band.walk == null && route?.look?.source == Gps.PHONE) Note(Icons.info, "This watchface waits for the GPS of the phone. Start the hike with Broadcast GPS${if (route.look.device.gps) ", or set GPS on the band to \"Always on\"" else ""}.")
-        if (facts != null) {
-            val old = band.connection != Connection.ON
-            val time = at(facts.at).replaceFirstChar { it.uppercase() }
-            facts.battery?.let { Fact("Battery", "$it %", if (old) time else if (facts.charging) "Charging" else "Not charging") }
+        if (band.connection == Connection.ON && band.walk == null && route?.look?.source == Gps.PHONE) Note(Icons.info, "This watchface needs Broadcast GPS: start a hike")
+        // Without a link these would be the values of another time.
+        if (facts != null && band.connection == Connection.ON) {
+            facts.battery?.let { Fact("Battery", "$it %", if (facts.charging) "Charging" else "Not charging") }
             facts.free?.let { free ->
                 val one = routes.map { it.bytes }.average().takeIf { it > 0 }
                 val fit = one?.let { (free / it).toInt() }?.let { if (it == 0) "no room for another route" else "room for about $it ${if (it == 1) "route" else "routes"}" }
-                Fact("Free space", megabytes(free), if (old) time else listOfNotNull(facts.total?.let { "Of ${megabytes(it)}" }, fit).joinToString(", "))
+                Fact("Free space", megabytes(free), listOfNotNull(facts.total?.let { "Of ${megabytes(it)}" }, fit).joinToString(", "))
             }
-            if (!old) facts.faces?.let { Fact("Watchfaces", "$it", "${facts.ours ?: 0} from BandNav") }
+            facts.faces?.let { Fact("Watchfaces", "$it", "${facts.ours ?: 0} from BandNav") }
             facts.weather?.let { Fact("Weather", at(it).removePrefix("at "), "Last sent to the band") }
         }
         if (band.choose.isNotEmpty()) for (b in band.choose) QuietButton(b.name, Icons.band, Modifier.fillMaxWidth()) { actions.connect(b) }
         else if (band.connection == Connection.OFF) MainButton("Connect", Icons.band, Modifier.fillMaxWidth()) { actions.connect(null) }
         else QuietButton("Disconnect", null, Modifier.fillMaxWidth(), action = actions.disconnect)
     }
+}
+
+/** What went wrong, and the way to stop the app that holds the band. */
+@Composable
+private fun Rivals(band: BandState) {
+    val context = LocalContext.current
+    val apps = remember(band.connection) { Rival.installed(context) }
+    val name = apps.joinToString(" or ") { it.name }
+    if (band.taken) Note(Icons.warning, "${name.ifEmpty { "Another app" }} is using the band", hues.alert)
+    else band.problem?.let { Note(Icons.warning, it, hues.alert) }
+    if (band.taken || band.problem == BandHub.NO_LINK) for (a in apps) QuietButton("Force stop ${a.name}", null, Modifier.fillMaxWidth()) { a.settings(context) }
 }
 
 @Composable
@@ -195,9 +208,9 @@ fun DirectDialog(sender: DirectSender, stay: (Band) -> Unit, retry: () -> Unit, 
 
 /** Why there is no link, short enough for the panel; the sheet of the band has the whole text. */
 internal fun reason(problem: String) = when {
-    problem.startsWith("No link") -> "Another app may be using it"
+    problem == BandHub.NO_LINK -> "Another app may be using it"
     problem == BandHub.NO_BAND -> "Not paired, or Bluetooth is off"
     problem == BandHub.NO_PERMISSION -> "Nearby devices is not allowed"
-    problem.startsWith("The band stopped") -> "It stopped answering"
+    problem == BandHub.STOPPED -> "It stopped answering"
     else -> problem
 }

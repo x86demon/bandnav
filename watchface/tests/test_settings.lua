@@ -62,7 +62,7 @@ pageOnPause(); ok(M.held == 0, "closed with the screen: " .. M.held); pageOnPaus
 M.now = M.now + 300; pageOnResume(); ok(M.held == 2, "open again"); ok(M.texts():find("GPS search 0 s"), "searching again: " .. M.texts()); pageOnResume()
 at(real, 1300); ok(not M.texts():find("GPS search"), "found"); screens(3); ok(not M.texts():find("average") and not M.texts():find("walked") and M.texts():find("climb left"), "no walked distance"); M.dump("trip_few_" .. look)
 screens(1); press("GPS"); ok(M.texts():find("From phone"), "GPS from the phone"); press("GPS"); screens(4); ok(M.texts():find("walked") and M.texts():find("0 | m"), "walked distance begins at zero")
-open(real); at(real, 1000); pageOnPause(); ok(M.held == 2, "always on: stays open"); pageOnResume(); ok(not M.texts():find("GPS search"), "always on: no new search")
+open(real); at(real, 1000); pageOnPause(); ok(M.held == 1, "always on: GPS stays open, the compass closes"); pageOnResume(); ok(M.held == 2, "the compass is open at once"); ok(not M.texts():find("GPS search"), "always on: no new search")
 
 -- The map that follows the route: every part of the screen has a map, and the pictures lie where they belong.
 local function covered()

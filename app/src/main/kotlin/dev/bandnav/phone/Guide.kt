@@ -17,7 +17,7 @@ import dev.bandnav.core.PhonePlace
 data class Spotted(val lat: Double, val lon: Double, val course: Float?, val at: Long, val moved: Long)
 
 /** Follows a route with the GPS of the phone, on a hike or while the band is connected. Positions go nowhere but to the band, and only when the user wants that; they are not kept. */
-class Guide(private val context: Context, private val step: (Int, Follower.Step, Spotted) -> Unit, private val place: (PhonePlace, Location, Follower.Step) -> Unit, private val pulse: () -> Unit) : LocationListener {
+class Guide(private val context: Context, private val refresh: () -> Int, private val step: (Int, Follower.Step, Spotted) -> Unit, private val place: (PhonePlace, Location, Follower.Step) -> Unit, private val pulse: () -> Unit) : LocationListener {
     private val manager = context.getSystemService(LocationManager::class.java)
     private var follower: Follower? = null
     private var number: Int? = null
@@ -34,7 +34,7 @@ class Guide(private val context: Context, private val step: (Int, Follower.Step,
 
     val total get() = route?.total ?: 0.0
 
-    /** The band gets the places, so the phone looks at least every 5 seconds. */
+    /** The band gets the places, so the phone looks more often. refresh: how often the band gets one, in seconds. */
     var broadcast = false
         set(on) { field = on; again() }
     /** Somebody looks at the map on the phone. */
@@ -109,8 +109,7 @@ class Guide(private val context: Context, private val step: (Int, Follower.Step,
         turnTo(location)
         step(shown, s, Spotted(location.latitude, location.longitude, course, SystemClock.elapsedRealtime(), moved))
         if (s.alert == Follower.Kind.FINISH && !hike) { manager.removeUpdates(this); follower = null; return }
-        val seconds = if (s.off > 2000) 20.0 else if (s.offRoute) 5.0 else (s.metres - Follower.WARN_M) / 3
-        ask(PACES.last { it <= maxOf(1.0, minOf(seconds, if (watched) 2.0 else if (broadcast) 5.0 else 20.0)) } * 1000L)
+        ask(pace(s, watched, if (broadcast) refresh() else null) * 1000L)
     }
 
     /** The GPS knows the direction only of somebody who moves; else it comes from the last metres. */
@@ -124,7 +123,19 @@ class Guide(private val context: Context, private val step: (Int, Follower.Step,
     override fun onProviderEnabled(provider: String) {}
     override fun onProviderDisabled(provider: String) {}
 
-    private companion object {
-        val PACES = listOf(1, 2, 5, 10, 20)
+    companion object {
+        private val PACES = listOf(1, 2, 5, 10, 20)
+
+        /** Seconds until the next look at the GPS. refresh: how often the band gets a place, or null when it gets none. */
+        fun pace(s: Follower.Step, watched: Boolean, refresh: Int?): Int {
+            val seconds = if (s.off > 2000) 20.0 else if (s.offRoute) 5.0 else (s.metres - Follower.WARN_M) / 3
+            val most = when {
+                watched -> 2.0
+                refresh == null -> 20.0
+                refresh < 30 || s.offRoute || s.metres < BandHub.NEAR_M -> 5.0
+                else -> 10.0
+            }
+            return PACES.last { it <= maxOf(1.0, minOf(seconds, most)) }
+        }
     }
 }

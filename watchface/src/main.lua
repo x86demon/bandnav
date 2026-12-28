@@ -70,7 +70,7 @@ local function open()
   local ok, result = pcall(function()
     -- Another route may have been open before: never use its map.
     if package and package.loaded then
-      for _, name in ipairs { "hike", "trailmap", "theme", "trail", "ahead", "walk", "trip", "weather", "settings", "buzz", "setup", "forecast", "marks", "streets", "demo", "phone", "compact" } do package.loaded[name] = nil end
+      for _, name in ipairs { "hike", "trailmap", "theme", "trail", "ahead", "walk", "trip", "weather", "settings", "buzz", "setup", "forecast", "marks", "streets", "demo", "phone", "friends", "compact" } do package.loaded[name] = nil end
     end
     require("theme").path = SCRIPT_PATH or ""
     return require(screen.script or "hike")

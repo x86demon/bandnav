@@ -30,6 +30,15 @@ class PhonePlaceTest {
                 assertTrue("$v", v.air in 0..9999 && v.uv in 40..999 && v.temp in 0..199 && v.humidity in 0..996)
                 lines += "{ ${v.air}, ${v.uv}, ${v.temp}, ${v.humidity}, $x, $y, $now }"
             }
+            val friends = (0 until 400).map { i ->
+                val x = -4000.0 + (i * 7919L) % (size + 8000)
+                val y = -4500.0 + (i * 3571L) % 8000
+                val heard = 1_790_000_000L + i * 97
+                val v = place.lost(i % 8 + 1, 50.7 + y / 111320.0, 15.7 + x / 70500.5, heard)
+                assertTrue("$v", v.air in 0..9999 && v.uv in 40..999 && v.temp in 0..199 && v.humidity in 0..996)
+                "{ ${v.air}, ${v.uv}, ${v.temp}, ${v.humidity}, $x, $y, $heard, ${i % 8 + 1} }"
+            }
+            val back = PhonePlace.back(8)
             val end = PhonePlace.ended(7)
             val script = """
                 package.path = "${lua.path}/?.lua"
@@ -43,6 +52,14 @@ class PhonePlaceTest {
                   local key = v[1] .. "/" .. v[2] .. "/" .. v[3] .. "/" .. v[4]
                   assert(key ~= last, "every message is new"); last = key
                 end
+                for _, v in ipairs { ${friends.joinToString(", ")} } do
+                  local kind, number, x, y, heard = phone.decode(grid, v[1], v[2], v[3], v[4])
+                  assert(kind == "friend" and number == v[8], "friend")
+                  assert(math.abs(x - v[5]) <= grid.unit / 2 + 0.6 and math.abs(y - v[6]) <= grid.unit / 2 + 0.6, "place of a friend")
+                  for late = 180, 3300, 60 do local at = require("friends").heard(heard, v[7] + late); assert(at <= v[7] and at > v[7] - 180, "heard last") end
+                end
+                local kind, number, x = phone.decode(grid, ${back.air}, ${back.uv}, ${back.temp}, ${back.humidity})
+                assert(kind == "friend" and number == 8 and not x, "back")
                 assert(phone.decode(grid, ${end.air}, ${end.uv}, ${end.temp}, ${end.humidity}) == "ended", "end")
                 io.write("fine ", grid.unit)
             """.trimIndent()

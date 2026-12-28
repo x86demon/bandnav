@@ -95,6 +95,7 @@ BandNav only adds a watchface, and you can delete it at any time. A faulty watch
 - The weather service sees one place, rounded to about a kilometre.
 - The band key is stored encrypted on the phone and is used only to log in to the band.
 - Hike together sends your place to phones nearby by Bluetooth, encrypted for your group. There is no server. Somebody close by can notice the signal, but not read your place or name. Its mark changes every 15 minutes, which makes it hard to follow you by it.
+- The camera is used only while you scan an invitation. No picture is kept.
 - An invitation link contains the route and the key of the group. Send it only to the people you hike with.
 
 ## Build

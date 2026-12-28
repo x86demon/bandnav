@@ -25,11 +25,18 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <!-- Only while the user scans an invitation. No picture is kept or sent. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <queries>
         <package android:name="nodomain.freeyourgadget.gadgetbridge" />
         <package android:name="nodomain.freeyourgadget.gadgetbridge.nightly" />
         <package android:name="nodomain.freeyourgadget.gadgetbridge.nightly_nopebble" />
+        <!-- Only to name the app that holds the band. -->
+        <package android:name="com.xiaomi.wearable" />
+        <package android:name="com.mi.health" />
     </queries>
 
     <application

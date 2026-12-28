@@ -49,11 +49,12 @@ enum class Connection { OFF, CONNECTING, ON, AWAY }
 
 /**
  * choose: the bands to choose from before anything can start. route: the one the band shows now. next: where it goes, in words.
+ * taken: another app pulls the band away each time.
  * walk: the hike that was started, with or without the band. placed: when the band got a place last, in milliseconds.
  */
 data class BandState(
     val connection: Connection = Connection.OFF, val facts: BandFacts? = null, val problem: String? = null, val choose: List<Band> = emptyList(),
-    val alerts: Boolean = false, val route: Int? = null, val next: String? = null, val placed: Long? = null, val walk: Walk? = null,
+    val alerts: Boolean = false, val route: Int? = null, val next: String? = null, val placed: Long? = null, val walk: Walk? = null, val taken: Boolean = false,
 )
 
 /** A hike on one of the routes. broadcast: the band gets the place of the phone. party: the friends on the same hike. */
@@ -81,7 +82,7 @@ class BandHub(private val app: BandNavApp) {
 
     private val one = Mutex()
     private val pulse = Channel<Unit>(Channel.CONFLATED)
-    private val guide = Guide(app, ::step, ::place) { pulse.trySend(Unit) }
+    private val guide = Guide(app, { app.settings.refresh }, ::step, ::place) { pulse.trySend(Unit) }
     private var leaving: Work? = null
     private var placing: Work? = null
     private var lastPlace: Triple<PhonePlace, Location, Long>? = null
@@ -94,6 +95,18 @@ class BandHub(private val app: BandNavApp) {
     private var picked = false
     private var sky: Pair<Weather, String>? = null
     private var team: Team? = null
+    private var missing = Absent()
+    private var telling: Work? = null
+    /** The band is being told of a friend, and nothing else may be sent. */
+    private var holding = false
+    /** The band may still have the place of a friend, or one of a hike before. */
+    private var stale = false
+    /** No news of friends before this, and no places of mine. */
+    private var quietUntil = 0L
+    private var cleanUntil = 0L
+    /** When the own Bluetooth did not work the last time. */
+    private var deaf = 0L
+    private var grid: PhonePlace? = null
 
     private var link: Work? = null
     private var band: Band? = null
@@ -189,26 +202,38 @@ class BandHub(private val app: BandNavApp) {
             return shown.update { it.copy(problem = NO_PERMISSION) }
         }
         this.band = band
-        shown.update { it.copy(connection = Connection.CONNECTING, problem = null, choose = emptyList(), alerts = guide.allowed()) }
+        shown.update { it.copy(connection = Connection.CONNECTING, problem = null, choose = emptyList(), alerts = guide.allowed(), taken = false) }
         link = scope.launch {
             var once = false
             var tries = 0
             var away = 0L
+            var pulled = 0
             while (true) {
+                var linked = 0L
+                var calm: Work? = null
                 try {
                     awake { use(band) { ask(band, it) } }
+                    if (stale) awake { stopPlaces(band) }
                     once = true
-                    tries = 0
+                    linked = SystemClock.elapsedRealtime()
+                    if (pulled == 0) tries = 0
                     away = 0
                     shown.update { it.copy(connection = Connection.ON) }
+                    calm = launch { delay(CALM); tries = 0; pulled = 0; shown.update { it.copy(taken = false) } }
                     if (late != 0L && SystemClock.elapsedRealtime() - late < LATE) state.value.route?.let { wake(it) }
                     stay(band)
                 } catch (e: BandRefused) {
                     return@launch end(e.message)
                 } catch (e: BandGone) {
-                    if (!once) return@launch end(if (e.why == BandGone.Why.NO_LINK) "No link to the band. It takes only one app at a time: disconnect it in Gadgetbridge, or pause Mi Fitness." else "The band stopped answering. Keep it near the phone and try again.")
+                    if (!once) return@launch end(if (e.why == BandGone.Why.NO_LINK) NO_LINK else STOPPED)
                 }
+                calm?.cancel()
                 val now = SystemClock.elapsedRealtime()
+                // The place of a friend may not have arrived, or another app has sent its weather meanwhile.
+                missing.doubt()
+                // Out of reach the link does not come at all. One that comes and breaks at once, again and again, is taken by another app; then BandNav asks more seldom.
+                if (linked != 0L) { if (now - linked < CALM) pulled++ else pulled = 0 }
+                if (pulled >= 2 && !state.value.taken) { Log.i("BandNav", "another app takes the band"); shown.update { it.copy(taken = true) } }
                 if (away == 0L) away = now
                 if (now - away > GIVE_UP) return@launch end("The band was out of reach for an hour.")
                 shown.update { it.copy(connection = Connection.AWAY) }
@@ -220,7 +245,8 @@ class BandHub(private val app: BandNavApp) {
     fun disconnect() {
         if (link?.isActive != true) return shown.update { it.copy(choose = emptyList(), problem = null) }
         val band = band
-        val restore = band != null && state.value.placed != null && state.value.connection == Connection.ON
+        if (touched()) stale = true
+        val restore = band != null && stale && state.value.connection == Connection.ON
         link?.cancel()
         if (!restore) return end(null)
         if (state.value.walk == null) guide.stop()
@@ -239,6 +265,10 @@ class BandHub(private val app: BandNavApp) {
         starting?.cancel()
         alone()
         guide.stop()
+        // What the band has of the hike before means nothing on this one.
+        if (touched()) stale = true
+        telling?.cancel()
+        missing = Absent()
         walked = 0.0
         picked = false
         guide.broadcast = broadcast
@@ -246,7 +276,10 @@ class BandHub(private val app: BandNavApp) {
         starting = scope.launch {
             guide.follow(number, withContext(Dispatchers.IO) { runCatching { app.routes.face(route).readBytes() }.getOrNull() }, hike = true)
             if (demo) play()
-            if (state.value.connection == Connection.ON) pick(number)
+            if (state.value.connection == Connection.ON) {
+                if (stale) current?.let { try { awake { stopPlaces(it) } } catch (e: IOException) { /* done when the link is back */ } }
+                pick(number)
+            }
             if (together != null) gather(route, together)
         }
     }
@@ -264,15 +297,65 @@ class BandHub(private val app: BandNavApp) {
             }
         } catch (e: GpxException) { return } catch (e: IOException) { return }
         onWalk { it.copy(party = Party(code, link)) }
+        missing = Absent()
+        grid = PhonePlace(line)
         val team = Team(app.radio(), together, first, line, Random.nextInt(1, 0x10000), System::currentTimeMillis, SystemClock::elapsedRealtime) { friends, problem ->
             onWalk { w -> w.copy(party = w.party?.copy(friends = friends, problem = problem)) }
         }
         this.team = team
         state.value.walk?.let { w -> if (w.step != null && w.place != null) team.at(w.place.lat, w.place.lon, w.step) }
-        while (true) { team.tick(); delay(Team.EVERY) }
+        while (true) { team.tick(); tellFriends(); delay(Team.EVERY) }
     }
 
     private fun alone() { team?.stop(); team = null }
+
+    /** The band shows a friend who is out of reach. It works with the GPS of the band too, and nothing is sent while all walk together. */
+    private fun tellFriends() {
+        val walk = state.value.walk ?: return
+        val party = walk.party ?: return
+        // With the own Bluetooth off everybody would be missing.
+        val now = SystemClock.elapsedRealtime()
+        if (party.problem != null) deaf = now
+        if (party.problem != null || telling?.isActive == true || now < quietUntil) return
+        val band = current ?: return
+        if (state.value.connection != Connection.ON || state.value.route != walk.number) return
+        val news = missing.next(party.friends, now, deaf) ?: return
+        val heard = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - news.at)
+        val values = grid?.run { if (news.lat != null && news.lon != null) lost(news.number, news.lat, news.lon, heard / 1000) else PhonePlace.back(news.number) } ?: return
+        val id = app.routes.find(walk.number)?.id ?: return
+        telling = link?.let { scope.launch(it) {
+            holding = true
+            try {
+                placing?.join()
+                awake {
+                    val there = use(band) { link ->
+                        // On another watchface it would look like weather.
+                        (link.faces().any { it.on && it.id == id }).also { if (it) link.place(values, System.currentTimeMillis() / 1000) }
+                    }
+                    if (!there) { quietUntil = SystemClock.elapsedRealtime() + PLACE_AGAIN; return@awake }
+                    missing.told(news, SystemClock.elapsedRealtime())
+                    Log.i("BandNav", "band: friend ${news.number} ${if (news.lat == null) "is back" else "is lost"}")
+                    // The watchface reads the values when it opens, and only then can the band vibrate. The next message has to wait for that.
+                    wake(walk.number)
+                    delay(HOLD)
+                    // With the GPS of the band nothing else would replace the message.
+                    if (!missing.any && state.value.walk?.broadcast == false) {
+                        val sky = sky
+                        if (sky != null) use(band) { it.weather(sky.first, sky.second, System.currentTimeMillis() / 1000) } else stale = true
+                    }
+                }
+            } catch (e: IOException) {
+                // The connection comes back by itself, and then all of it is told again.
+            } finally {
+                holding = false
+            }
+            // The message took the place of the own one, and a turn may have come meanwhile.
+            if (state.value.walk?.broadcast == true) {
+                sendPlace()
+                if (late > now) { placing?.join(); wake(walk.number) }
+            }
+        } }
+    }
 
     /** The end of the hike: the band gets its weather back and is let go. */
     fun finish() {
@@ -293,7 +376,7 @@ class BandHub(private val app: BandNavApp) {
         guide.broadcast = on
         onWalk { it.copy(broadcast = on) }
         val band = current ?: return
-        if (!on && state.value.placed != null) link?.let { scope.launch(it) { try { awake { stopPlaces(band) } } catch (e: IOException) { /* the band is gone, and so is the place soon */ } } }
+        if (!on && touched()) link?.let { scope.launch(it) { try { awake { stopPlaces(band) } } catch (e: IOException) { /* the band is gone, and so is the place soon */ } } }
     }
 
     private fun onWalk(change: (Walk) -> Walk) = shown.update { it.copy(walk = it.walk?.let(change)) }
@@ -348,21 +431,31 @@ class BandHub(private val app: BandNavApp) {
     private fun told(playing: Boolean) = onWalk { it.copy(demo = DemoWalk(walked.toInt(), guide.total.toInt(), playing)) }
 
     private suspend fun stopPlaces(band: Band) {
+        telling?.cancel()
         placing?.join()
+        // The watchface reads first that the hike before is over.
+        quietUntil = SystemClock.elapsedRealtime() + HOLD
+        cleanUntil = quietUntil
         use(band) { link ->
             link.place(PhonePlace.ended(System.currentTimeMillis() / 1000), System.currentTimeMillis() / 1000)
             sky?.let { (w, name) -> link.weather(w, name, System.currentTimeMillis() / 1000) }
         }
+        missing.cleared()
+        stale = false
         shown.update { it.copy(placed = null) }
     }
+
+    /** The band has, or gets at this moment, something of a hike instead of its weather. */
+    private fun touched() = stale || state.value.placed != null || missing.any || placing?.isActive == true || holding
 
     /** As seldom as the user wants, because the band may write weather to its storage, which wears out. More often near a turn, and always where the band is woken. */
     private fun place(grid: PhonePlace, location: Location, s: Follower.Step) {
         lastPlace = Triple(grid, location, SystemClock.elapsedRealtime())
+        if (SystemClock.elapsedRealtime() < cleanUntil) return
         val quiet = SystemClock.elapsedRealtime() - placeSent
         val every = app.settings.refresh.let { if (s.offRoute || s.metres < NEAR_M) minOf(it, NEAR_S) else it } * 1000L
         val moved = sentFrom?.distanceTo(location) ?: Float.MAX_VALUE
-        if (quiet >= PLACE_EVERY && (state.value.placed == null || s.alert != null || quiet >= PLACE_AGAIN || quiet >= every && moved >= MOVED_M)) sendPlace()
+        if (quiet >= PLACE_EVERY && (state.value.placed == null || s.alert != null || quiet >= PLACE_AGAIN || quiet >= every - 1000 && moved >= MOVED_M)) sendPlace()
     }
 
     private fun sendPlace() {
@@ -370,7 +463,7 @@ class BandHub(private val app: BandNavApp) {
         val (grid, l, at) = lastPlace ?: return
         val walk = state.value.walk ?: return
         // Another watchface would read the numbers in another way.
-        if (!walk.broadcast || state.value.route != walk.number || state.value.connection != Connection.ON || placing?.isActive == true || SystemClock.elapsedRealtime() - at > PLACE_OLD) return
+        if (!walk.broadcast || state.value.route != walk.number || state.value.connection != Connection.ON || placing?.isActive == true || holding || SystemClock.elapsedRealtime() - at > PLACE_OLD) return
         placeSent = SystemClock.elapsedRealtime()
         sentFrom = l
         count++
@@ -409,7 +502,7 @@ class BandHub(private val app: BandNavApp) {
         val band = current?.takeIf { state.value.connection == Connection.ON } ?: return null
         return try {
             sky = w to place
-            use(band) { it.weather(w, place, System.currentTimeMillis() / 1000, current = state.value.walk?.broadcast != true) }
+            use(band) { it.weather(w, place, System.currentTimeMillis() / 1000, current = state.value.walk?.broadcast != true && !missing.any) }
             System.currentTimeMillis().also { time -> fact { it?.copy(weather = time) } }
         } catch (e: IOException) {
             null
@@ -426,7 +519,9 @@ class BandHub(private val app: BandNavApp) {
         link = null
         cut()
         lastPlace = null
-        shown.update { it.copy(connection = Connection.OFF, problem = problem, route = null, next = if (alone) null else it.next, placed = null) }
+        if (state.value.placed != null || alone && missing.any) stale = true
+        if (alone) missing.cleared() else missing.doubt()
+        shown.update { it.copy(connection = Connection.OFF, problem = problem, route = null, next = if (alone) null else it.next, placed = null, taken = false) }
     }
 
     /** Returns when the link is gone. */
@@ -481,7 +576,7 @@ class BandHub(private val app: BandNavApp) {
     private fun step(number: Int, s: Follower.Step, at: Spotted) {
         if (current == null && state.value.walk == null) return
         shown.update { it.copy(next = words(s), walk = it.walk?.copy(step = s, place = at)) }
-        if (state.value.walk != null) team?.at(at.lat, at.lon, s)
+        if (state.value.walk != null) { team?.at(at.lat, at.lon, s); tellFriends() }
         if (s.alert == null) return
         Log.i("BandNav", "alert ${s.alert}")
         // The band vibrates itself when it is there.
@@ -527,13 +622,19 @@ class BandHub(private val app: BandNavApp) {
     companion object {
         const val QUIET = 30_000L
         private const val LATE = 20_000L
+        /** A link that lasts so long is a good one. */
+        private const val CALM = 30_000L
+        /** The band opens the watchface in this time and shows a friend. */
+        private const val HOLD = 6_000L
+        const val NO_LINK = "Close Mi Fitness or Gadgetbridge, then try again"
+        const val STOPPED = "The band does not answer. Try again."
         private const val HOUR = 3600_000L
         private const val ASK = HOUR / 6
         private const val GIVE_UP = HOUR
         private const val PLACE_EVERY = 3000L
-        private const val PLACE_OLD = 10_000L
+        private const val PLACE_OLD = 12_000L // the phone looks at the GPS every 10 seconds, or more often
         private const val PLACE_AGAIN = 60_000L // standing still; phone.lua waits longer
-        private const val NEAR_M = 100
+        const val NEAR_M = 100
         private const val NEAR_S = 10
         private const val MOVED_M = 8
         private const val DEMO_LONGEST = 600_000L

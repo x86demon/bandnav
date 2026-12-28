@@ -1,4 +1,4 @@
-"""A pretend band on a local port: checks the login with its own cryptography, then takes a watchface. Modes: normal, installed, keeps, full, low, many, busy, slow, nospace, walk (shows the watchface already; every wish to show it again is "wake"), cut (as walk, but the link breaks with the first weather)."""
+"""A pretend band on a local port: checks the login with its own cryptography, then takes a watchface. Modes: normal, installed, keeps, full, low, many, busy, slow, nospace, walk (shows the watchface already; every wish to show it again is "wake"), cut (as walk, but the link breaks with the first weather), pull (as walk, but the link breaks at once)."""
 import hmac, hashlib, os, socket, struct, sys, zlib
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
@@ -41,7 +41,7 @@ assert f.read(11) == bytes.fromhex('badcfe' '00' 'c0' '0300' '000000' 'ef')
 c.sendall(bytes.fromhex('badcfe' '00' '80' '0400' '000000' '02' 'ef'))
 c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 f = c.makefile('rb', buffering=0)
-seq = 0; faces = [b'365'] + ([FACE] if mode in ('installed', 'keeps', 'walk', 'cut') else []); keys = None; expect = 0; lost = [3, 300]; log = []
+seq = 0; faces = [b'365'] + ([FACE] if mode in ('installed', 'keeps', 'walk', 'cut', 'pull') else []); keys = None; expect = 0; lost = [3, 300]; log = []
 want = None; got = b''; count = 0; held = 0; sets = 0; shown = faces[-1]; places = [(b'accu:5', b'Home'), (b'accu:167167', b'Old'), (b'accu:167167', b'Older')]
 zz = lambda v: (v >> 1) ^ -(v & 1)
 def ctr(k, d):
@@ -93,7 +93,9 @@ while True:
     elif (ty, su) == (2, 62):
         if mode != 'slow': reply(N(1, 2) + N(2, 62) + B(4, B(44, N(1, 15_000_000 - FREE) + N(2, 15_000_000))))
     elif (ty, su) == (2, 1): reply(N(1, 2) + N(2, 1) + B(4, B(2, B(1, N(1, 81) + N(2, 2)))))
-    elif (ty, su) == (4, 0): reply(N(1, 4) + N(2, 0) + B(6, B(1, b''.join(B(1, B(1, i) + B(2, b'x') + N(3, int(i == shown)) + N(4, 1)) for i in faces))))
+    elif (ty, su) == (4, 0):
+        reply(N(1, 4) + N(2, 0) + B(6, B(1, b''.join(B(1, B(1, i) + B(2, b'x') + N(3, int(i == shown)) + N(4, 1)) for i in faces))))
+        if mode == 'pull': c.shutdown(socket.SHUT_RDWR); break
     elif (ty, su) == (4, 4):
         p = parse(one(parse(one(m, 6)), 6)); FACE = one(p, 1); assert FACE in ALL; size = one(p, 2); got = b''; count = held = 0
         status = 2 if FACE in faces else {'full': 3, 'low': 4, 'many': 7}.get(mode, 0)

@@ -104,13 +104,34 @@ function M:made(t, x, y, along, heading)
   return false
 end
 
+-- The parts of the route that can matter near this place. All of them are measured only once in AGAIN_M: a part that was far away then
+-- cannot be among the nearest ones, or within CLOSE_M, before you have moved so far. The answer is the same as with all parts.
+local AGAIN_M = 100
+local CLOSE_M = HOLD_M + SAME_M
+function M:parts(x, y)
+  local c = self.scan
+  if c and (x - c.x) ^ 2 + (y - c.y) ^ 2 <= AGAIN_M * AGAIN_M then return c.parts end
+  local p, d, best = self.map.pts, {}, math.huge
+  for i = 2, #p do
+    local a, b = p[i - 1], p[i]
+    local dx, dy = b[1] - a[1], b[2] - a[2]
+    local len2 = dx * dx + dy * dy
+    local t = len2 > 0 and math.max(0, math.min(1, ((x - a[1]) * dx + (y - a[2]) * dy) / len2)) or 0
+    d[i] = math.sqrt((x - a[1] - t * dx) ^ 2 + (y - a[2] - t * dy) ^ 2)
+    if d[i] < best then best = d[i] end
+  end
+  local reach, parts = math.max(best + SAME_M + 2 * AGAIN_M, CLOSE_M + AGAIN_M) + 1, {}
+  for i = 2, #p do if d[i] <= reach then parts[#parts + 1] = { i = i } end end
+  self.scan = { x = x, y = y, parts = parts }
+  return parts
+end
+
 -- steps: today's step count, nil when unknown. It tells a whole route walked with the screen off from waiting at the start.
 function M:locate(x, y, steps, heading)
   local walked = steps and self.steps and (steps - self.steps) * STRIDE_M or 0
   self.steps = steps or self.steps
   local moved = self:remember(x, y, walked)
-  local p, found, best = self.map.pts, self.found or {}, math.huge
-  self.found = found -- used again each time: a new table for each part of a long route is a lot of memory
+  local p, found, best = self.map.pts, self:parts(x, y), math.huge
   -- Walking direction over the last metres: tells the way out from the way back on the same path.
   if self.ax then
     local mx, my = x - self.ax, y - self.ay
@@ -118,16 +139,14 @@ function M:locate(x, y, steps, heading)
     if m > 100 then self.ux, self.ax, self.ay = nil, x, y
     elseif m >= 12 then self.ux, self.uy, self.ax, self.ay = mx / m, my / m, x, y end
   else self.ux, self.ax, self.ay = nil, x, y end
-  for i = 2, #p do
-    local a, b = p[i - 1], p[i]
+  for _, f in ipairs(found) do
+    local a, b = p[f.i - 1], p[f.i]
     local dx, dy = b[1] - a[1], b[2] - a[2]
     local len2 = dx * dx + dy * dy
     local t = len2 > 0 and ((x - a[1]) * dx + (y - a[2]) * dy) / len2 or 0
     t = math.max(0, math.min(1, t))
     local ex, ey = x - a[1] - t * dx, y - a[2] - t * dy
     local d = math.sqrt(ex * ex + ey * ey)
-    local f = found[i - 1]
-    if not f then f = {}; found[i - 1] = f end
     f.d, f.ex, f.ey, f.along = d, ex, ey, a[3] + t * (b[3] - a[3])
     f.dir = self.ux and len2 > 0 and (dx * self.ux + dy * self.uy) / math.sqrt(len2) or 1
     if d < best then best = d end
@@ -227,8 +246,11 @@ end
 function M.height(map, along)
   local h = map.heights
   if not h or #h < 2 then return nil end
-  local i = 2
-  while i < #h and h[i][1] < along do i = i + 1 end
+  local i, last = 2, #h
+  while i < last do
+    local mid = (i + last) // 2
+    if h[mid][1] < along then i = mid + 1 else last = mid end
+  end
   local a, b = h[i - 1], h[i]
   local k = b[1] > a[1] and math.max(0, math.min(1, (along - a[1]) / (b[1] - a[1]))) or 1
   local function mix(n) return a[n] + (b[n] - a[n]) * k end

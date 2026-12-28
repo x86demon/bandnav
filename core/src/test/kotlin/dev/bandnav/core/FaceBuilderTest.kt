@@ -31,6 +31,18 @@ class FaceBuilderTest {
         }
     }
 
+    /** A watchface of an earlier version gets the scripts of this one, and keeps its maps and choices. */
+    @Test fun anOldOneIsRenewed() {
+        for (device in listOf(Device.BAND_9_PRO, Device.WATCH_6)) {
+            val scheme = Schemes.light
+            val now = FaceBuilder(assets(), Java2D).build("167220001", "Old one", RouteBuilder.zoom(RouteBuilder.build(Reference.gpx, Reference.near, device = device), 1.1), Reference.near, scheme, Layers(), setup = Setup(gps = Gps.PHONE), stamp = 5)
+            assertNull("$device: nothing to do", assets().renewed(now, scheme))
+            val old = FacePacker.put(now, mapOf("lua/phone.lua" to "return {}".toByteArray(), "lua/main.lua" to "-- old".toByteArray(), "lua/n1.png" to FacePacker.files(now).getValue("lua/n2.png")))
+            assertArrayEquals("$device", now, assets().renewed(old, scheme))
+            assertNull("too different", assets().renewed(FacePacker.put(old, "lua/trailmap.lua", "return { pts = {} }".toByteArray()), scheme))
+        }
+    }
+
     /** The number is known before anything is drawn, and never too low. */
     @Test fun countsTheFiles() {
         for (choice in MapChoice.entries) {

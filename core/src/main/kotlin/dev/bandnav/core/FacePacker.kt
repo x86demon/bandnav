@@ -21,11 +21,13 @@ public object FacePacker {
         assemble(id, name, files, encodePreview(previewBgra, device.previewW, device.previewH))
 
     /** The same watchface with one file added or replaced. Throws FaceException unless the file is whole. */
-    public fun put(face: ByteArray, path: String, content: ByteArray): ByteArray {
+    public fun put(face: ByteArray, path: String, content: ByteArray): ByteArray = put(face, mapOf(path to content))
+
+    internal fun put(face: ByteArray, new: Map<String, ByteArray>): ByteArray {
         val files = files(face)
         val b = little(face)
         fun text(from: Int) = String(face, from, (from until face.size).first { face[it] == 0.toByte() } - from)
-        return assemble(text(0x28), text(NAME_AT), files + (path to content), face.copyOfRange(b.getInt(0x20), face.size))
+        return assemble(text(0x28), text(NAME_AT), files + new, face.copyOfRange(b.getInt(0x20), face.size))
     }
 
     /** What is in a finished watchface. Throws FaceException unless the file is whole. */

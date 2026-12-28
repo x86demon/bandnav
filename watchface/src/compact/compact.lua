@@ -167,6 +167,7 @@ local function planned(along)
   for _, p in ipairs(map.plan) do if along >= p[1] then up = p[2] else break end end
   return up
 end
+phone.friends = require("friends").new(setup.stamp, pages[MAP], box, text, { 26, TY + 76, W - 26 }, function() return setup.vibration ~= false end)
 local facing
 local function map_up(along)
   if not follow then return 0 end
@@ -230,6 +231,7 @@ local function draw_map(x, y, up, my)
   end
   for i = 1, #pool do hide(pool[i], not (shown[i] and want[shown[i]])) end
   draw_signs(left, top, up)
+  phone.friends:draw(os.time(), function(a, b) local qx, qy = pixels(a, b, up); return qx - left, qy - top end, M, my, (panel_on and H - 172 or BAR_Y) - 26)
 end
 
 local r, pos, live, heading -- what the screens show
@@ -589,6 +591,10 @@ local function show()
   if phone.ended then title, line = "Phone GPS off", "start a hike"
   elseif not pos then title, line = "Waiting", "for the phone"
   elseif not live and now - searching > 2 then title, line = "Phone lost", "place " .. trip.span(math.max(60, now - fixed_at)) .. " old" end
+  if not title then
+    local who, far = phone.friends:news(now, pos)
+    if who then title, line = who, far and trail.metres(far) .. " away" or "" end
+  end
   if r.off > FAR_M then
     title, line = title or "Route is far", line or trail.metres(r.off) .. " away"
     r, pos = plan, nil

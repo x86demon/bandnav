@@ -131,6 +131,12 @@ class RouteStore(files: File) {
         store(old.copy(bytes = face.size.toLong(), hasForecast = true), FacePacker.rename(face, old.name))
     }
 
+    /** The same watchface with the scripts of this version of the app. */
+    @Synchronized fun renew(number: Int, face: ByteArray) {
+        val old = find(number) ?: return
+        store(old.copy(bytes = face.size.toLong()), FacePacker.rename(face, old.name))
+    }
+
     @Synchronized fun rename(number: Int, name: String) {
         val old = find(number) ?: return
         store(old.copy(name = name), FacePacker.rename(face(old).readBytes(), name))
