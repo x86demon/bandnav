@@ -22,17 +22,21 @@ public enum class Device(
     WATCH_6("Redmi Watch 6", 432, 514, 103, 432, 514, Layout.WIDE, false, false, called("Redmi Watch 6( NFC)?"), 257, 364, Area(50, 60, 332, 386)),
     BAND_10("Smart Band 10 or 11", 212, 520, 106, 212, 520, Layout.NARROW, false, false, called("Xiaomi Smart Band 1[01]"), 260, 366, Area(0, 66, 212, 388)),
     BAND_9("Smart Band 9", 192, 490, 96, 122, 310, Layout.NARROW, false, false, called("Xiaomi Smart Band 9"), 245, 345, Area(0, 66, 192, 358)),
-    WATCH_4("Redmi Watch 4", 390, 450, 90, 234, 270, Layout.WIDE, false, false, called("Redmi Watch 4"), 225, 330, Area(45, 58, 300, 332), letters = true);
+    // Its GPS needs a command to start, see gps.lua.
+    WATCH_4("Redmi Watch 4", 390, 450, 90, 234, 270, Layout.WIDE, true, false, called("Redmi Watch 4"), 225, 330, Area(45, 58, 300, 332), letters = true);
 
     /** The id of the watchface of a route. The Redmi Watch 4 takes only ids that end in 000. */
     public fun id(number: Int): String = if (this == WATCH_4) "${(number - 167_052_700) * 1000L}" else "$number"
+
+    /** The screen has room for larger icons and letters. */
+    public val big: Boolean get() = layout == Layout.WIDE && w > 400
 
     /** A name as the device shows it. */
     public fun shown(text: String): String = if (letters) Letters.plain(text) else text
 
     /** The content of screen.lua: what the scripts must know of the device. */
     internal fun toLua(): String = "return { script = \"${if (layout == Layout.LARGE) "hike" else "compact"}\", w = $w, h = $h, narrow = ${layout == Layout.NARROW}, " +
-        "mid = $mid, low = $low, over = { x = ${over.x}, y = ${over.y}, w = ${over.w}, h = ${over.h} }, careful = ${!tested} }\n"
+        "mid = $mid, low = $low, over = { x = ${over.x}, y = ${over.y}, w = ${over.w}, h = ${over.h} }, careful = ${!tested}, gps = $gps }\n"
 
     public companion object {
         /** The device a finished file is made for, as its own scripts say. Null: none of these. */

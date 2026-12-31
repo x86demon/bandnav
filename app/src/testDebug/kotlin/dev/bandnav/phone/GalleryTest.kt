@@ -45,6 +45,28 @@ class GalleryTest {
         }
     }
 
+    /** The preview of every device, to compare with what the scripts draw. */
+    @Test fun devices() {
+        assumeTrue(System.getProperty("bandnav.shots") == "true")
+        val file = File(root, "build/shots-kralovehradecky")
+        if (!file.exists()) RegionShrinker().shrink(File(root, "demo/data/kralovehradecky.osm.pbf"), file, {}, { false })
+        val gpx = File(root, "demo/routes/snezka.gpx").inputStream().use(GpxReader::read)
+        val near = RegionFile(file).use { it.near(Box.around(gpx.points)) }
+        for (device in dev.bandnav.core.Device.entries) {
+            val route = RouteBuilder.build(gpx, near, device)
+            for (id in listOf("dark", "light")) {
+            val look = Look(device = device).with(Schemes.byId(id))
+            val pictures = LookPictures(route, near, Schemes.byId(id), look)
+            val painter = BandPainter.of(app.faceFiles, pictures, BandRoute(route).apply { marks = Marks.find(route, near.pois, look.wish) })
+            for (page in look.pages()) for (panel in listOf(false, true)) if (page == Page.MAP || !panel) {
+                val b = Bitmap.createBitmap(device.w * 2, device.h * 2, Bitmap.Config.ARGB_8888)
+                painter.draw(Canvas(b).apply { scale(2f, 2f) }, page, if (page == Page.MAP && !panel) 6900.0 else 1400.0, look, panel, pictures::tile)
+                File(out, "device-${device.name.lowercase()}-${page.name.lowercase()}${if (panel) "-panel" else ""}-$id.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+            }
+        }
+    }
+
     @Test fun snezka() = band("kralovehradecky", "snezka", listOf(6250.0, 1400.0, 4400.0, 7150.0, 8350.0, 11150.0, 13600.0, 15050.0))
     @Test fun labe() = band("kralovehradecky", "labe", listOf(5000.0, 1500.0, 8000.0, 10000.0, 14000.0))
     @Test fun praha() = band("praha", "praha", listOf(1060.0, 420.0, 540.0, 1000.0, 1250.0, 2000.0, 3000.0, 4500.0), setOf("Bakeshop", "Good Food", "Krusta Artisan Bakery", "Gold Crown Bageterie"), buildings = true)

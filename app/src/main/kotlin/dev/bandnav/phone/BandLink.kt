@@ -38,6 +38,7 @@ class BandRefused(message: String) : IOException(message)
  * Talks to the band over an open link, without another app. No Android classes here, so it is tested against a pretend band.
  * One request at a time: each waits for the band on the calling thread, and whoever calls closes the link when nothing moves any more.
  * A thread of its own reads what the band sends, also when nobody asks; ended is called there when the link breaks.
+ * There are two versions of the packets, and the band says which one it speaks. In the first one, of a Redmi Watch 4, nothing is confirmed.
  * The protocol follows Gadgetbridge (AGPL-3.0): XiaomiSppPacketV1/V2, XiaomiAuthService, XiaomiWatchfaceService, XiaomiDataUploadService, XiaomiWeatherService.
  */
 class BandLink(input: InputStream, private val out: OutputStream, private val secret: ByteArray, private val ended: () -> Unit = {}, private val alive: () -> Unit = {}) {
@@ -45,6 +46,14 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
     private val nonce = ByteArray(16).also(SecureRandom()::nextBytes)
     private var rxKey = ByteArray(0)
     private var txKey = ByteArray(0)
+    // Only for the first version of the packets: what the encryption starts with, and how many messages were encrypted.
+    private var rxSalt = ByteArray(0)
+    private var txSalt = ByteArray(0)
+    private var sealed = 0
+    /** Of the packets. Null: the band has not said it yet. */
+    var version: Int? = null
+        private set
+    private val old get() = version == 1
     private var number = 0
     private var open = false
     private var first: String? = null // the name under which the place of BandNav leads the list
@@ -116,6 +125,12 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
         until { if (unacked.isEmpty()) true else null }
     }
 
+    /** Where the watch is, more or less: its GPS finds the satellites sooner with that. There is no answer. */
+    fun here(lat: Double, lon: Double, now: Long) {
+        command(message(16, 2, 18, bytes(3, join(number(1, now), double(2, lon), double(3, lat)))))
+        until { if (unacked.isEmpty()) true else null }
+    }
+
     /** What the band said about its list of places, for the log. No names. */
     var placesFound: String? = null
         private set
@@ -151,21 +166,21 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
         fun value(unit: String, v: Number?) = join(bytes(1, unit.toByteArray()), signed(2, v?.toDouble()?.roundToInt() ?: 0))
         fun range(from: Int, to: Int) = join(signed(1, from), signed(2, to))
         fun wind(m: Double?, direction: Int?) = value("${direction ?: 0}", m?.let(::beaufort))
-        val air = value("Unknown", 0)
+        fun air(index: Int?) = value(index?.let(Air::name) ?: "Unknown", index ?: 0)
         val pressure = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).put(0x4d).putFloat(((w.now.pressure ?: 0.0) * 100).toFloat()).array()
         val sky = bandSky(w.now.code)
         if (current) command(message(10, 0, 12, bytes(1, join(
             bytes(1, head), number(2, sky.toLong()), bytes(3, value(CELSIUS, w.now.temp)), bytes(4, value("%", w.now.humidity)), bytes(5, wind(w.now.wind, w.now.direction)),
-            bytes(6, value("", w.now.uv)), bytes(7, air), bytes(8, ByteArray(0)), pressure,
+            bytes(6, value("", w.now.uv)), bytes(7, air(w.now.aqi)), bytes(8, ByteArray(0)), pressure,
         ))))
         fun day(d: Day, code: Int) = bytes(1, join(
-            bytes(1, air), bytes(2, range(code, code)), bytes(3, range(d.high.roundToInt(), d.low.roundToInt())), bytes(4, CELSIUS.toByteArray()),
+            bytes(1, air(d.aqi)), bytes(2, range(code, code)), bytes(3, range(d.high.roundToInt(), d.low.roundToInt())), bytes(4, CELSIUS.toByteArray()),
             bytes(5, join(bytes(1, d.sunrise?.let(::clock) ?: ByteArray(0)), bytes(2, d.sunset?.let(::clock) ?: ByteArray(0)))),
         ))
         val days = listOf(day(w.today, sky)) + w.days.take(6).takeWhile { it.code != null }.map { day(it, bandSky(it.code)) }
         command(message(10, 1, 12, bytes(2, join(bytes(1, head), bytes(2, join(*days.toTypedArray()))))))
         val hours = w.hours.take(23).takeWhile { it.code != null }.map {
-            bytes(1, join(bytes(1, air), bytes(2, range(0, bandSky(it.code))), bytes(3, range(0, it.temp.roundToInt())), bytes(4, CELSIUS.toByteArray()), bytes(6, wind(it.wind, it.direction))))
+            bytes(1, join(bytes(1, air(it.aqi)), bytes(2, range(0, bandSky(it.code))), bytes(3, range(0, it.temp.roundToInt())), bytes(4, CELSIUS.toByteArray()), bytes(6, wind(it.wind, it.direction))))
         }
         if (hours.isNotEmpty()) command(message(10, 2, 12, bytes(2, join(bytes(1, head), bytes(2, join(*hours.toTypedArray()))))))
         until { if (unacked.isEmpty()) true else null }
@@ -199,7 +214,7 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
         val ready = answer(22, 0).sub(24).sub(2)
         if (ready.number(2) != 0L) throw BandRefused(reason(ready.number(2), null, face.size))
         val from = ready.number(4).toInt()
-        val part = ready.number(5, 4096).toInt() - 6 // without the heads of the packet and of the part
+        val part = ready.number(5, if (old) 2048 else 4096).toInt() - if (old) 4 else 6 // without the heads of the packet and of the part
         if (from !in 0..face.size || part !in 16..60_000) throw BandRefused(ODD)
         val head = ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN).put(0).put(FACE.toByte()).put(md5).putInt(face.size).array()
         val content = join(head, face.copyOfRange(from, face.size))
@@ -229,17 +244,22 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
         }
         // The question for the version in the old packet format, as Gadgetbridge sends it.
         write(byteArrayOf(0xba.toByte(), 0xdc.toByte(), 0xfe.toByte(), 0, 0xc0.toByte(), 3, 0, 0, 0, 0, 0xef.toByte()))
-        until { if (open) true else null }
+        lock.withLock {
+            var left = 5_000_000_000L
+            while (version == null && left > 0) { broken?.let { throw it }; left = news.awaitNanos(left) }
+            if (version == null) version = 1 // as Gadgetbridge takes it
+        }
+        if (!old) until { if (open) true else null }
         data(COMMAND, PLAIN, message(1, 26, 3, bytes(30, bytes(1, nonce))))
         val first = answer(1, 26).sub(3).sub(31)
         val theirs = first.data(1)
         if (theirs.isEmpty()) throw BandRefused(KEY)
         val keys = keys(secret, nonce, theirs)
-        lock.withLock { rxKey = keys.copyOfRange(0, 16); txKey = keys.copyOfRange(16, 32) }
+        lock.withLock { rxKey = keys.copyOfRange(0, 16); txKey = keys.copyOfRange(16, 32); rxSalt = keys.copyOfRange(32, 36); txSalt = keys.copyOfRange(36, 40) }
         if (!MessageDigest.isEqual(hmac(rxKey, join(theirs, nonce)), first.data(2))) throw BandRefused(KEY)
         val api = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).put(0x15).putFloat(33f).array()
         val info = join(number(1, 0), api, bytes(3, "Phone".toByteArray()), number(4, 224), bytes(5, "EN".toByteArray()))
-        val step = join(bytes(1, hmac(txKey, join(nonce, theirs))), bytes(2, ccm(txKey, join(keys.copyOfRange(36, 40), ByteArray(8)), info)))
+        val step = join(bytes(1, hmac(txKey, join(nonce, theirs))), bytes(2, ccm(txKey, salted(txSalt, 0), info)))
         data(COMMAND, PLAIN, message(1, 27, 3, bytes(32, step)))
         answer(1, 27)
     }
@@ -249,10 +269,24 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
     private fun command(content: ByteArray) = data(COMMAND, SECRET, content)
 
     private fun data(channel: Int, op: Int, content: ByteArray) = lock.withLock {
+        if (old) return oldData(channel, op, content)
         val frame = frame(3, number, join(byteArrayOf(channel.toByte(), op.toByte()), if (op == SECRET) ctr(txKey, content) else content))
         number = number + 1 and 0xff
         unacked += frame
         write(frame)
+    }
+
+    private fun oldData(channel: Int, op: Int, content: ByteArray) {
+        val body = when {
+            channel == DATA -> ccm(txKey, salted(txSalt, 0), content)
+            op == SECRET -> { sealed++; join(short(sealed), ccm(txKey, salted(txSalt, sealed), content)) }
+            else -> content
+        }
+        val kind = if (channel == DATA || op == SECRET) 1 else 2
+        write(join(byteArrayOf(0xba.toByte(), 0xdc.toByte(), 0xfe.toByte(), if (channel == DATA) 5 else 2, 0x80.toByte()), short(body.size + 3), byteArrayOf(2, number.toByte(), kind.toByte()), body, byteArrayOf(0xef.toByte())))
+        number = number + 1 and 0xff
+        // The band says nothing while a file arrives; a link that takes the next part is alive.
+        if (channel == DATA) alive()
     }
 
     private fun answer(type: Long, sub: Long) = answer { it.number(1, -1) == type && it.number(2) == sub }
@@ -284,16 +318,33 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
         var a = input.readUnsignedByte()
         while (true) {
             val b = input.readUnsignedByte()
-            if (a == 0xba && b == 0xdc) return version()
+            if (a == 0xba && b == 0xdc) return oldPacket()
             if (a == 0xa5 && b == 0xa5) return packet()
             a = b
         }
     }
 
-    private fun version() {
-        input.readFully(ByteArray(3))
-        input.readFully(ByteArray(short() + 1))
-        lock.withLock { write(frame(2, 0, SESSION)) }
+    /** The version always comes in the old format. */
+    private fun oldPacket() {
+        if (input.readUnsignedByte() != 0xfe) return
+        val channel = input.readUnsignedByte()
+        input.readUnsignedByte()
+        val body = ByteArray(short()).also(input::readFully)
+        if (input.readUnsignedByte() != 0xef || body.size < 3) return
+        val content = body.copyOfRange(3, body.size)
+        alive()
+        lock.withLock {
+            if (channel == 0 && version == null) {
+                version = if (content.isNotEmpty() && content[0] >= 2) 2 else 1
+                if (!old) write(frame(2, 0, SESSION))
+            } else if (channel == 1 && old) keep(if (body[2].toInt() == 1 && rxKey.isNotEmpty()) unlock(rxKey, salted(rxSalt, 0), content) else content)
+            news.signalAll()
+        }
+    }
+
+    private fun keep(content: ByteArray) {
+        answers += Fields(content)
+        if (answers.size > 50) answers.removeFirst() // nobody asks for a long time
     }
 
     private fun packet() {
@@ -316,8 +367,7 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
                 write(frame(1, of, ByteArray(0)))
                 if (body.size >= 2 && body[0].toInt() and 0xf == COMMAND) {
                     val content = body.copyOfRange(2, body.size)
-                    answers += Fields(if (body[1].toInt() == SECRET && rxKey.isNotEmpty()) ctr(rxKey, content) else content)
-                    if (answers.size > 50) answers.removeFirst() // nobody asks for a long time
+                    keep(if (body[1].toInt() == SECRET && rxKey.isNotEmpty()) ctr(rxKey, content) else content)
                 }
             }
         }
@@ -376,7 +426,7 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
         private const val PLACE = "accu:167167"
         private const val PLACE_NAME = "BandNav"
         private const val CELSIUS = "℃"
-        private const val KEY = "The key does not fit this band. Check it in Settings."
+        private const val KEY = "The key does not fit this band. Check it in Devices."
         private const val ODD = "The band answered in a way BandNav does not know. Send with Gadgetbridge instead."
         // Version 1.0.0, packets up to 64512 bytes, 32 at a time, 10 seconds to answer.
         private val SESSION = byteArrayOf(1, 1, 3, 0, 1, 0, 0, 2, 2, 0, 0, 0xfc.toByte(), 3, 2, 0, 0x20, 0, 4, 2, 0, 0x10, 0x27)
@@ -456,6 +506,12 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
         private fun ctr(key: ByteArray, data: ByteArray): ByteArray =
             Cipher.getInstance("AES/CTR/NoPadding").run { init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(key)); doFinal(data) }
 
+        private fun salted(salt: ByteArray, count: Int) = join(salt, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(0).putInt(count).array())
+
+        /** Opens what ccm() made. The tag is not compared: some devices send a wrong one, as Gadgetbridge knows, and the new packets have none. */
+        private fun unlock(key: ByteArray, nonce: ByteArray, data: ByteArray): ByteArray =
+            if (data.size < 4) data else ccm(key, nonce, data.copyOf(data.size - 4)).copyOf(data.size - 4)
+
         /** AES-CCM with a 12 byte nonce and a 4 byte tag. Android has no CCM of its own. */
         private fun ccm(key: ByteArray, nonce: ByteArray, data: ByteArray): ByteArray {
             val aes = Cipher.getInstance("AES/ECB/NoPadding").apply { init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES")) }
@@ -480,6 +536,7 @@ class BandLink(input: InputStream, private val out: OutputStream, private val se
             write(v.toInt())
         }.toByteArray()
         private fun number(field: Int, v: Long) = join(varint(field.toLong() shl 3), varint(v))
+        private fun double(field: Int, v: Double) = join(varint(field.toLong() shl 3 or 1), ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putDouble(v).array())
         private fun signed(field: Int, v: Int) = number(field, ((v shl 1) xor (v shr 31)).toLong() and 0xffffffffL)
         private fun bytes(field: Int, v: ByteArray) = join(varint(field.toLong() shl 3 or 2), varint(v.size.toLong()), v)
         private fun message(type: Long, sub: Long, field: Int, v: ByteArray) = join(number(1, type), number(2, sub), bytes(field, v))

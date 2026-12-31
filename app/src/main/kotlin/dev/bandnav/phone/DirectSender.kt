@@ -56,7 +56,7 @@ class KeystoreBox : SecretBox {
     }
 }
 
-/** The key of each band, encrypted. It is used only to log in to that band: never shown again, logged or backed up. */
+/** The key of each band, encrypted. It is used only to log in to that band, and shown only when the user unlocks it: never logged or backed up. */
 class BandKey(context: Context, private val box: SecretBox) {
     private val store = context.getSharedPreferences("band", Context.MODE_PRIVATE)
     private var names by mutableStateOf(store.all.keys.toSet())
@@ -89,6 +89,9 @@ class BandKey(context: Context, private val box: SecretBox) {
         names = store.all.keys.toSet()
     }
 
+    /** For the user's eyes. */
+    fun text(band: Band): String? = read(band)?.joinToString("") { "%02x".format(it) }
+
     fun read(band: Band? = null): ByteArray? = entry(band)?.let { store.getString(it, null) }?.let { runCatching { box.open(Base64.decode(it, Base64.NO_WRAP)) }.getOrNull() }
 }
 
@@ -103,11 +106,14 @@ interface BandSocket : Closeable {
     val output: OutputStream
 }
 
-/** The bands this phone is paired with, of those BandNav makes watchfaces for. */
-open class Bands(private val context: Context) {
+/** The bands this phone is paired with, of those BandNav makes watchfaces for. hidden: addresses the user has forgotten here. */
+open class Bands(private val context: Context, private val hidden: () -> Set<String> = { emptySet() }) {
     /** Throws SecurityException without the permission. */
+    open fun paired(): List<Band> = known().filter { it.address !in hidden() }
+    open fun forgotten(): List<Band> = known().filter { it.address in hidden() }
+
     @SuppressLint("MissingPermission")
-    open fun paired(): List<Band> {
+    private fun known(): List<Band> {
         val all = context.getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices.orEmpty().map { Band(it.name.orEmpty(), it.address) }
         return all.filter { it.device in OFFERED }.sortedBy { it.name }
     }

@@ -1,12 +1,19 @@
 package dev.bandnav.core
 
 /** Scripts and screen icons of the watchface by file name, from the assets of the app: face/lua, face/compact and face/icons/dark and light. */
-public class FaceAssets(public val lua: Map<String, ByteArray>, public val icons: Map<Base, Map<String, ByteArray>>, private val compact: Map<String, ByteArray> = emptyMap(), private val letters: Map<String, ByteArray> = emptyMap()) {
+public class FaceAssets(public val lua: Map<String, ByteArray>, public val icons: Map<Base, Map<String, ByteArray>>, private val compact: Map<String, ByteArray> = emptyMap(), private val letters: Map<String, ByteArray> = emptyMap(), private val big: Map<Base, Map<String, ByteArray>> = emptyMap()) {
     /** The scripts for this device. */
     public fun scripts(device: Device): Map<String, ByteArray> = if (device.layout == Layout.LARGE) lua else lua - LARGE + compact + (if (device.letters) letters else emptyMap())
 
-    /** The icons for this device: compact.lua has no settings and no weather. */
-    public fun icons(device: Device, base: Base): Map<String, ByteArray> = icons.getValue(base).let { all -> if (device.layout == Layout.LARGE) all else all.filterKeys { !UNUSED.matches(it) } }
+    /** The icons for this device: larger ones for a large screen, and a narrow one has no settings. */
+    public fun icons(device: Device, base: Base): Map<String, ByteArray> {
+        val all = icons.getValue(base)
+        return when {
+            device.layout == Layout.NARROW -> all.filterKeys { !UNUSED.matches(it) }
+            device.big -> all + big[base].orEmpty()
+            else -> all
+        }
+    }
 
     /**
      * A finished watchface with the scripts and icons of this version of the app; its maps and the choices in it stay. Null when it has them already,
@@ -26,7 +33,7 @@ public class FaceAssets(public val lua: Map<String, ByteArray>, public val icons
     }
 
     /** Files a watchface of this route can have at most. See FaceSize.FILES. */
-    public fun files(route: RouteModel, choice: MapChoice): Int = scripts(route.device).size + icons.keys.maxOf { icons(route.device, it).size } + OTHERS + (if (route.device.letters) LETTERS else 0) + route.maps(choice).pictures
+    public fun files(route: RouteModel, choice: MapChoice): Int = scripts(route.device).size + OTHERS + (if (route.device.letters) SHEETS else icons.keys.maxOf { icons(route.device, it).size }) + route.maps(choice).pictures
 
     /** For each choice of maps the band can open, the route with the closest map that fits. */
     public fun fit(route: RouteModel): Map<MapChoice, RouteModel> {
@@ -42,10 +49,10 @@ public class FaceAssets(public val lua: Map<String, ByteArray>, public val icons
     private companion object {
         /** theme, trailmap, streets, setup, marks, forecast, screen and the overview. */
         const val OTHERS = 8
-        /** Pictures of letters and words, and glyphs.lua. See Letters. */
-        const val LETTERS = 352
-        val UNUSED = Regex("[sxy][a-z]\\.png")
-        val LARGE = setOf("hike.lua", "settings.lua")
+        /** Icons, letters and words where they share files, with glyphs.lua and sheets.lua. See Sheets. */
+        const val SHEETS = 64
+        val UNUSED = Regex("([sxd][a-z]|z.*)\\.png")
+        val LARGE = setOf("hike.lua")
         /** What the scripts need from the map of the route. */
         val PARTS = listOf("pts", "tiles", "over", "sections", "turns", "total", "mpp", "cols", "rows")
     }
@@ -113,8 +120,15 @@ public class FaceBuilder(private val assets: FaceAssets, private val rasteriser:
     private fun asPictures(files: Map<String, ByteArray>, theme: Theme): Map<String, ByteArray> {
         val pen = requireNotNull(pen) { "this device needs a pen" }
         val out = LinkedHashMap<String, ByteArray>()
-        for ((name, content) in files) if (name.endsWith(".png")) out[name.removeSuffix("png") + "rle"] = Rle.encode(pen.read(content)) else out[name] = plain(name, content)
-        return out + Letters.files(theme, pen)
+        val icons = LinkedHashMap<String, Picture>()
+        for ((name, content) in files) when {
+            !name.endsWith(".png") -> out[name] = plain(name, content)
+            TILE.matches(name) || name == "over.png" -> out[name.removeSuffix("png") + "rle"] = Rle.encode(pen.read(content))
+            else -> icons[name.removeSuffix(".png")] = pen.read(content)
+        }
+        val (letters, glyphs) = Letters.make(theme, pen)
+        out["glyphs.lua"] = glyphs
+        return out + Sheets.files(icons + letters)
     }
 
     private fun plain(name: String, content: ByteArray) = if (name in NAMED) Letters.plain(content.decodeToString()).toByteArray() else content
@@ -143,6 +157,7 @@ public class FaceBuilder(private val assets: FaceAssets, private val rasteriser:
 
     public companion object {
         private const val LETTERS = "tuvw"
+        private val TILE = Regex("[tuvw][0-9]+\\.png")
         /** Scripts with names in them. */
         private val NAMED = setOf("trailmap.lua", "streets.lua", "marks.lua")
 

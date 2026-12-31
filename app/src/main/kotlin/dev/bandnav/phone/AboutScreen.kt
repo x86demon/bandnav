@@ -63,6 +63,7 @@ fun AboutScreen(back: () -> Unit) = Column(Modifier.fillMaxSize().background(hue
             Fine("Weather data provided by OpenWeather, openweathermap.org")
             Fine("Powered by WeatherAPI.com, weatherapi.com")
             Fine("Place names by Open-Meteo.com, from GeoNames")
+            Fine("Air quality and UV: Copernicus Atmosphere Monitoring Service, through Open-Meteo.com")
             Heading("Software and font", Modifier.padding(top = 16.dp))
             Fine("Connection to the band written after studying Gadgetbridge, AGPL 3.0", 6)
             Fine("Codes of invitations drawn and read by ZXing, Apache License 2.0")

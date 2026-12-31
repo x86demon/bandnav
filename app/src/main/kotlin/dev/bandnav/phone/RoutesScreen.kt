@@ -78,16 +78,16 @@ import kotlinx.coroutines.withContext
 
 private const val REFUSED = "BandNav may not use your location. Choose a place instead."
 
-class RouteActions(val open: (Saved) -> Unit, val send: (Saved) -> Unit, val save: (Saved) -> Unit, val rename: (Saved, String) -> Unit, val delete: (Saved) -> Unit, val weather: (Saved) -> Unit, val sendAll: (List<Saved>) -> Unit, val hike: (Saved) -> Unit = {})
+class RouteActions(val open: (Saved) -> Unit, val send: (Saved) -> Unit, val save: (Saved) -> Unit, val rename: (Saved, String) -> Unit, val delete: (Saved) -> Unit, val weather: (Saved) -> Unit, val sendAll: (List<Saved>) -> Unit, val hike: (Saved) -> Unit = {}, val demo: (Saved) -> Unit = {})
 
-/** band is null when Gadgetbridge does the sending. walk: the route of the hike that is going on, and the next turn. */
+/** band is null when Gadgetbridge does the sending. known: there is a device. open: a page that comes back here. walk: the route of the hike that is going on, and the next turn. */
 @Composable
-fun RoutesScreen(routes: List<Saved>, sent: Int?, jobs: List<Job>, store: RouteStore, weather: WeatherModel, band: BandState?, walk: Pair<Int, String?>?, link: BandActions, places: () -> PlaceSearch, pick: () -> Unit, go: (Screen) -> Unit, actions: RouteActions, scan: () -> Unit = {}) {
+fun RoutesScreen(routes: List<Saved>, sent: Int?, jobs: List<Job>, store: RouteStore, weather: WeatherModel, band: BandState?, walk: Pair<Int, String?>?, known: Boolean, places: () -> PlaceSearch, pick: () -> Unit, go: (Screen) -> Unit, open: (Screen) -> Unit, actions: RouteActions, find: () -> Unit, scan: () -> Unit) {
     val h = hues
     val context = LocalContext.current
     var choosing by rememberSaveable { mutableStateOf(false) }
     var showing by rememberSaveable { mutableStateOf(false) }
-    var linking by rememberSaveable { mutableStateOf(false) }
+    var adding by rememberSaveable { mutableStateOf(false) }
     // Asked only on a tap. Without it a place is chosen by name.
     val allow = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) weather.update(Spot.HERE) else { weather.problem = REFUSED; choosing = true }
@@ -102,7 +102,7 @@ fun RoutesScreen(routes: List<Saved>, sent: Int?, jobs: List<Job>, store: RouteS
         if (spot == null) { weather.problem = null; choosing = true } else if (spot.lat == null) here() else weather.update(spot)
     }
     // The answer comes in the weather sheet.
-    val withWeather = RouteActions(actions.open, actions.send, actions.save, actions.rename, actions.delete, { showing = true; actions.weather(it) }, actions.sendAll, actions.hike)
+    val withWeather = RouteActions(actions.open, actions.send, actions.save, actions.rename, actions.delete, { showing = true; actions.weather(it) }, actions.sendAll, actions.hike, actions.demo)
     // Several routes for the band at once; null when none are being chosen.
     var several by rememberSaveable { mutableStateOf<List<Int>?>(null) }
     val ticked = several?.let { all -> routes.filter { it.number in all } }
@@ -115,7 +115,7 @@ fun RoutesScreen(routes: List<Saved>, sent: Int?, jobs: List<Job>, store: RouteS
         Column(Modifier.fillMaxSize()) {
             PageTitle("Routes") {
                 if (walk == null) SoftIcon(Icons.scan, "Join a hike", action = scan)
-                if (band != null) BandPill(band) { linking = true }
+                if (band != null) BandPill(band) { go(Screen.DEVICES) }
             }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 128.dp)) {
                 walk?.let { (number, next) -> routes.find { it.number == number }?.let { r ->
@@ -132,91 +132,77 @@ fun RoutesScreen(routes: List<Saved>, sent: Int?, jobs: List<Job>, store: RouteS
                 } }
                 item("weather") { WeatherRow(weather, { showing = true }, ::update, Modifier.padding(bottom = 12.dp)) }
                 items(jobs, { "job " + it.id }) { job ->
-                    Card(Modifier.animateItem().padding(bottom = 12.dp), action = { go(Screen.REGIONS) }) {
+                    Card(Modifier.animateItem().padding(bottom = 12.dp), action = { open(Screen.REGIONS) }) {
                         Text(job.name, style = Type.strong)
                         Text(stageText(job), Modifier.padding(bottom = 10.dp), color = if (job.stage == Stage.FAILED) h.alert else h.muted, style = Type.small)
                         ProgressLine(progress(job), job.active)
                     }
                 }
-                if (routes.isEmpty()) item { FirstSteps(band != null) }
+                if (routes.isEmpty()) item { if (band != null && known) NoRoute() else FirstSteps(find.takeIf { band != null }) }
                 routes.firstOrNull()?.let { r -> item(r.number) { NewestRoute(r, r.number == sent, r.number == walk?.first, band != null, band?.takeIf { it.route == r.number }?.next, band?.facts, choose, store, withWeather, Modifier.animateItem()) } }
                 if (routes.size > 1) item("earlier") { Text("Earlier", Modifier.padding(start = 6.dp, top = 20.dp, bottom = 8.dp).semantics { heading() }, color = h.muted, style = Type.strong) }
-                itemsIndexed(routes.drop(1), { _, r -> r.number }) { i, r -> EarlierRoute(r, i == 0, i == routes.size - 2, r.number == sent, band != null, band?.takeIf { it.route == r.number }?.next, band?.facts, choose, store, withWeather, Modifier.animateItem()) }
+                itemsIndexed(routes.drop(1), { _, r -> r.number }) { i, r -> EarlierRoute(r, i == 0, i == routes.size - 2, r.number == sent, r.number == walk?.first, band != null, band?.takeIf { it.route == r.number }?.next, band?.facts, choose, store, withWeather, Modifier.animateItem()) }
             }
         }
-        MainBar(Screen.ROUTES, go, Icons.plus, "GPX", "Open GPX", pick)
+        MainBar(Screen.ROUTES, go, Icons.plus, "Add") { adding = true }
     }
     if (choosing) PlaceSheet(places, weather.problem, { choosing = false }, ::here) { choosing = false; weather.update(it) }
-    else if (showing) ChoiceSheet("Weather for the band", { showing = false }) { WeatherFacts(weather, band != null, ::update, { weather.problem = null; choosing = true }, Modifier.padding(horizontal = 22.dp)) }
-    else if (linking && band != null) BandSheet(band, routes, link) { linking = false }
-}
-
-/** The weather while it is fresh; the sheet has the rest. */
-@Composable
-private fun WeatherRow(weather: WeatherModel, open: () -> Unit, update: () -> Unit, modifier: Modifier) {
-    val h = hues
-    val report = weather.report?.takeIf { System.currentTimeMillis() / 1000 - it.time < 3 * 3600 }
-    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(h.card), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier.weight(1f).clickable(role = Role.Button, onClick = open).semantics { contentDescription = "Weather" }.heightIn(min = 60.dp).padding(start = 18.dp, top = 10.dp, bottom = 10.dp),
-            Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
-        ) {
-            Icon(if (weather.problem != null) Icons.warning else report?.code?.let { Icons.sky(it, report.night) } ?: Icons.sunCloud, null, Modifier.size(32.dp), if (weather.problem != null) h.alert else h.tint)
-            Column(Modifier.weight(1f)) {
-                Text(if (report == null) "Weather" else listOfNotNull(celsius(report.temp), report.code?.let(::sky)).joinToString("  "), style = Type.heading, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Quiet(if (weather.problem != null) "No answer. Tap to see why." else if (report == null) "Of now, for the band" else "${report.place}, today ${celsius(report.low)} to ${celsius(report.high)}")
-            }
-        }
-        Box(Modifier.padding(horizontal = 6.dp).size(48.dp), Alignment.Center) {
-            if (weather.busy) CircularProgressIndicator(Modifier.size(22.dp), color = h.tint, trackColor = h.sunk, strokeWidth = 3.dp)
-            else RoundIcon(Icons.refresh, "Update the weather", h.muted, update)
+    else if (showing) ChoiceSheet("Weather now", { showing = false }) { WeatherFacts(weather, band != null, ::update, { weather.problem = null; choosing = true }, Modifier.padding(horizontal = 22.dp)) }
+    else if (adding) ChoiceSheet("Add", { adding = false }, button = "Close") {
+        Group(Modifier.padding(horizontal = 16.dp), hues.sunk) {
+            row(Icons.map, "Route from GPX", "Or share the file to BandNav") { adding = false; pick() }
+            row(Icons.download, "Map for later", "Download at home, on Wi-Fi") { adding = false; open(Screen.BROWSE) }
+            if (walk == null) row(Icons.people, "Join a hike", "Scan the code of a friend") { adding = false; scan() }
         }
     }
 }
 
-/** Three signs along a trail. */
 @Composable
-private fun FirstSteps(direct: Boolean) {
-    Column(Modifier.padding(horizontal = 8.dp, vertical = 12.dp)) {
-        Text("Your hike on your wrist", style = Type.title)
-        Text("Turn a planned route into a watchface for the band.", Modifier.padding(top = 4.dp, bottom = 24.dp), color = hues.muted)
-        Step(Trail.RED, "Plan in your map app", "Make a hiking route and export it as GPX.", last = false)
-        Step(Trail.BLUE, "Share the GPX to BandNav", "Or open the file with the yellow button.", last = false)
-        Step(Trail.GREEN, "Send to the band", "Choose the colours. ${if (direct) "BandNav" else "Gadgetbridge"} installs the watchface.", last = true)
-    }
+private fun FirstSteps(find: (() -> Unit)?) = Column(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
+    Text("Your hike on your wrist", Modifier.padding(bottom = 20.dp), style = Type.title)
+    Step(Icons.band, "Connect your band", if (find != null) "BandNav finds it nearby" else "In Gadgetbridge")
+    Step(Icons.map, "Add a route", "From Mapy.com or another app")
+    Step(Icons.hills, "Send it and walk", "The band shows the way")
+    if (find != null) MainButton("Find my band", Icons.band, Modifier.fillMaxWidth().padding(top = 4.dp), action = find)
 }
 
 @Composable
-private fun Step(trail: Trail, title: String, text: String, last: Boolean) {
-    val line = hues.line
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-        Box(Modifier.width(44.dp).fillMaxHeight().drawBehind {
-            if (!last) drawLine(line, Offset(size.width / 2, 34.dp.toPx()), Offset(size.width / 2, size.height + 2.dp.toPx()), 4.dp.toPx())
-        }) { TrailSign(trail, width = 44.dp, height = 32.dp) }
-        Column(Modifier.padding(start = 16.dp, bottom = if (last) 0.dp else 26.dp)) {
-            Text(title, style = Type.heading)
-            Text(text, Modifier.padding(top = 2.dp), color = hues.muted)
-        }
+private fun NoRoute() = Column(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
+    Text("Now add a route", style = Type.title)
+    Text("Plan it in your map app, export it as GPX, and open it with Add.", Modifier.padding(top = 4.dp), color = hues.muted)
+}
+
+@Composable
+private fun Step(icon: ImageVector, title: String, text: String) = Row(Modifier.fillMaxWidth().padding(bottom = 20.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+    Box(Modifier.size(48.dp).clip(CircleShape).background(hues.raised), Alignment.Center) { Icon(icon, null, Modifier.size(24.dp), hues.tint) }
+    Column {
+        Text(title, style = Type.heading)
+        Text(text, color = hues.muted, style = Type.small)
     }
 }
 
 /** The switch in Settings decides who installs the watchface. */
 fun sendTo(direct: Boolean, device: Device) = if (!direct) "Send to Gadgetbridge" else if (device == Device.BAND_9_PRO) "Send to band" else "Send to ${device.short}"
 
-private const val HANDED = "Handed to Gadgetbridge. When you set off, choose \"Weather for this route\" in the menu to send the weather to the band."
+private const val HANDED = "Handed to Gadgetbridge. When you set off, choose \"Weather now\" in the menu to send the weather to the band."
 
 /** This version of the route is on the band. */
 private fun there(route: Saved, facts: BandFacts?) = route.number in facts?.on.orEmpty() && facts?.sent?.get(route.number)?.let { it < route.made } != true
 
 /** Where a route is, as the band told at the last connection. Nothing while that is not known. */
 @Composable
-private fun Whereabouts(route: Saved, facts: BandFacts?, modifier: Modifier = Modifier) {
-    val on = facts?.on ?: return
-    val there = route.number in on
+private fun Whereabouts(route: Saved, facts: BandFacts?, modifier: Modifier = Modifier, forecast: Boolean = false) {
+    val on = facts?.on
+    val there = on != null && route.number in on
     val old = there && facts.sent[route.number]?.let { it < route.made } == true
+    if (!there && forecast && route.look.weather) return Row(modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        Icon(Icons.cloud, null, Modifier.size(17.dp), hues.tint)
+        Text("Forecast goes along", color = hues.tint, style = Type.small)
+    }
+    if (on == null) return
     Row(modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-        Icon(if (there) Icons.band else Icons.phone, null, Modifier.size(17.dp), if (there) hues.tint else hues.muted)
-        Text(if (old) "An older version is on the band" else if (there) "On the band" else "Only on the phone", color = if (there) hues.tint else hues.muted, style = Type.small)
+        Icon(if (there && !old) Icons.check else if (there) Icons.refresh else Icons.phone, null, Modifier.size(17.dp), if (there) hues.tint else hues.muted)
+        Text(if (old) "Changed, send it again" else if (there) "On ${route.look.device.short}" else "Only on the phone", color = if (there) hues.tint else hues.muted, style = Type.small)
     }
 }
 
@@ -266,36 +252,26 @@ private fun NewestRoute(route: Saved, sent: Boolean, hiking: Boolean, direct: Bo
         Box(Modifier.fillMaxWidth().height(226.dp).clip(RoundedCornerShape(28.dp)).background(Color((dev.bandnav.core.Schemes.all.find { it.id == route.look.scheme } ?: dev.bandnav.core.Schemes.dark).background))) {
             Poster(store, route)
             Box(Modifier.align(Alignment.TopStart).padding(10.dp).clip(CircleShape).background(h.ground).padding(horizontal = 14.dp, vertical = 9.dp)) { Text("Newest", style = Type.label) }
-            Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) { RouteMenu(route, direct, choose, actions, h.ground) }
+            Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) { RouteMenu(route, direct, sent || there(route, facts), choose, actions, h.ground) }
         }
         Column(Modifier.padding(start = 13.dp, end = 13.dp, top = 14.dp, bottom = 9.dp)) {
             Text(route.name, style = Type.title, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            FlowRow(Modifier.padding(top = 10.dp), Arrangement.spacedBy(26.dp), Arrangement.spacedBy(6.dp)) {
-                Figure(kilometres(route.metres), "km")
-                route.climb?.let { Figure("$it", "m up") }
-                Figure(walkingTime(route.seconds), "walking")
-            }
-            RouteBar(route.parts, Modifier.padding(vertical = 14.dp))
-            route.madeFor?.let { Quiet(it, Modifier.padding(bottom = 6.dp)) }
-            Whereabouts(route, facts, Modifier.padding(bottom = 14.dp))
+            Text(listOfNotNull("${kilometres(route.metres)} km", route.climb?.let { "$it m up" }, walkingTime(route.seconds)).joinToString(), Modifier.padding(top = 3.dp, bottom = 6.dp), color = h.muted)
+            Whereabouts(route, facts, Modifier.padding(bottom = 6.dp), forecast = true)
+            Box(Modifier.height(6.dp))
             if (next != null) Note(Icons.target, next, h.tint, Modifier.padding(bottom = 14.dp))
-            // On the band already: then the hike is what comes next.
-            val there = there(route, facts)
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(3.dp)) {
-                if (hiking) MainButton("Open hike", Icons.map, Modifier.weight(1f), split = true) { actions.hike(route) }
-                else if (there) MainButton("Start hike", Icons.play, Modifier.weight(1f), split = true) { actions.hike(route) }
-                else MainButton(sendTo(direct, route.look.device), Icons.band, Modifier.weight(1f), split = true) { actions.send(route) }
-                SideButton(Icons.pencil, "Change") { actions.open(route) }
-            }
-            if (there || hiking) QuietButton(sendTo(direct, route.look.device), Icons.band, Modifier.fillMaxWidth().padding(top = 8.dp)) { actions.send(route) }
-            else QuietButton("Start hike", Icons.play, Modifier.fillMaxWidth().padding(top = 8.dp)) { actions.hike(route) }
+            // One button for what comes next; the menu has the rest.
+            if (hiking) MainButton("Open hike", Icons.map, Modifier.fillMaxWidth()) { actions.hike(route) }
+            else if (sent || there(route, facts)) MainButton("Start hike", Icons.play, Modifier.fillMaxWidth()) { actions.hike(route) }
+            else MainButton(sendTo(direct, route.look.device), Icons.band, Modifier.fillMaxWidth()) { actions.send(route) }
             if (sent) Note(Icons.check, HANDED, h.tint, Modifier.padding(top = 12.dp))
         }
     }
 }
 
 @Composable
-private fun EarlierRoute(route: Saved, first: Boolean, last: Boolean, sent: Boolean, direct: Boolean, next: String?, facts: BandFacts?, choose: ((Saved) -> Unit)?, store: RouteStore, actions: RouteActions, modifier: Modifier) {
+private fun EarlierRoute(route: Saved, first: Boolean, last: Boolean, sent: Boolean, hiking: Boolean, direct: Boolean, next: String?, facts: BandFacts?, choose: ((Saved) -> Unit)?, store: RouteStore, actions: RouteActions, modifier: Modifier) {
+    val ready = sent || there(route, facts)
     val top = if (first) 24.dp else 7.dp
     val bottom = if (last) 24.dp else 7.dp
     Column(modifier.padding(bottom = 3.dp).fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom)).background(hues.card).combinedClickable(onLongClick = choose?.let { { it(route) } }, onLongClickLabel = "Choose several") { actions.open(route) }.padding(9.dp)) {
@@ -303,11 +279,14 @@ private fun EarlierRoute(route: Saved, first: Boolean, last: Boolean, sent: Bool
             Thumbnail(store, route)
             Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
                 Text(route.name, style = Type.strong, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Quiet(listOfNotNull("${kilometres(route.metres)} km", route.climb?.let { "$it m up" }, walkingTime(route.seconds)).joinToString(" · "))
+                Quiet("${kilometres(route.metres)} km, ${walkingTime(route.seconds)}")
                 route.madeFor?.let { Quiet(it) }
                 if (facts?.on == null) Quiet(day(route.made)) else Whereabouts(route, facts)
             }
-            RouteMenu(route, direct, choose, actions, hues.card)
+            Box(Modifier.clip(CircleShape).background(hues.raised).clickable(role = Role.Button) { if (hiking || ready) actions.hike(route) else actions.send(route) }.heightIn(min = 44.dp).padding(horizontal = 14.dp), Alignment.Center) {
+                Text(if (hiking) "Open" else if (ready) "Start" else "Send", color = hues.tint, style = Type.label, maxLines = 1)
+            }
+            RouteMenu(route, direct, ready, choose, actions, hues.card)
         }
         if (next != null) Note(Icons.target, next, hues.tint, Modifier.padding(8.dp))
         if (sent) Note(Icons.check, HANDED, hues.tint, Modifier.padding(8.dp))
@@ -315,7 +294,7 @@ private fun EarlierRoute(route: Saved, first: Boolean, last: Boolean, sent: Bool
 }
 
 @Composable
-private fun RouteMenu(route: Saved, direct: Boolean, choose: ((Saved) -> Unit)?, actions: RouteActions, ground: Color) {
+private fun RouteMenu(route: Saved, direct: Boolean, ready: Boolean, choose: ((Saved) -> Unit)?, actions: RouteActions, ground: Color) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -324,13 +303,14 @@ private fun RouteMenu(route: Saved, direct: Boolean, choose: ((Saved) -> Unit)?,
         DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = hues.card, border = BorderStroke(1.dp, hues.line)) {
             @Composable fun entry(text: String, icon: ImageVector, colour: Color = hues.ink, action: () -> Unit) =
                 DropdownMenuItem({ Text(text, color = colour, style = Type.body) }, { menu = false; action() }, leadingIcon = { Icon(icon, null, Modifier.size(22.dp), colour) })
-            entry("Start hike", Icons.play) { actions.hike(route) }
-            entry(sendTo(direct, route.look.device), Icons.band) { actions.send(route) }
+            // What the button on the card does not do now.
+            if (ready) entry("Send again", Icons.band) { actions.send(route) } else entry("Start hike", Icons.play) { actions.hike(route) }
             if (choose != null) entry("Send several", Icons.check) { choose(route) }
-            entry("Weather for this route", Icons.sunCloud) { actions.weather(route) }
-            entry("Change", Icons.map) { actions.open(route) }
+            entry("Weather now", Icons.sunCloud) { actions.weather(route) }
+            entry("Demo walk", Icons.hills) { actions.demo(route) }
             entry("Save to file", Icons.save) { actions.save(route) }
             entry("Rename", Icons.pencil) { renaming = true }
+            entry("Change", Icons.map) { actions.open(route) }
             entry("Delete", Icons.trash, hues.alert) { deleting = true }
         }
     }

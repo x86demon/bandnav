@@ -43,20 +43,21 @@ import kotlin.math.roundToInt
     val layers get() = Layers(streams, otherTrails, forest, buildings)
     val shown get() = if (places) sights else emptySet()
     val wish get() = Wish(shown, favourites, picked)
-    /** Has the settings screen, the weather and both map directions. */
+    /** One of the Pro bands. */
     val large get() = device.layout == Layout.LARGE
     /** Where the place comes from on this device. */
     val source get() = if (device.gps) gps else Gps.PHONE
-    val weather get() = forecast && large
-    val setup get() = Setup(source, vibrates, Screens(overview, turn, ahead, trip, settings && large))
+    val weather get() = forecast
+    val setup get() = Setup(source, vibrates, Screens(overview, turn, ahead, trip, settings && device.layout != Layout.NARROW))
 
-    val vibrates get() = if (device.tested) vibration else buzzUntested
-    fun vibrating(on: Boolean) = if (device.tested) copy(vibration = on) else copy(buzzUntested = on)
+    val vibrates get() = if (device.tested || device.awake) vibration else buzzUntested
+    fun vibrating(on: Boolean) = if (device.tested || device.awake) copy(vibration = on) else copy(buzzUntested = on)
 
     /** The same choices for another device. */
     fun on(next: Device): Look = if (next == device) this else copy(
         device = next,
-        map = if (next.layout != Layout.LARGE && map == MapChoice.BOTH) MapChoice.ROUTE else if (next.layout == Layout.LARGE && !large && map == MapChoice.ROUTE) MapChoice.BOTH else map,
+        // Both maps where the device can have them. The editor takes one away when the route is too long for two.
+        map = if (map == MapChoice.NORTH) map else if (next.bothMaps) MapChoice.BOTH else MapChoice.ROUTE,
     )
 
     /** These choices with the band part of another: the direction, the screens, the start and the weather. */
@@ -75,12 +76,20 @@ import kotlin.math.roundToInt
     }
 }
 
+/** Its watchface can hold both maps and has a button for them. */
+val Device.bothMaps get() = layout != Layout.NARROW
+
+/** Vibrates with a dark screen too, and its GPS stops by itself there. */
+val Device.awake get() = this == Device.WATCH_4
+
 /** A finished watchface. The number is its id on the band. */
 @Serializable data class Saved(
     val number: Int, val name: String, val metres: Int, val climb: Int?, val seconds: Int, val parts: List<Part>,
     val look: Look, val made: Long, val bytes: Long,
     /** The file can take a new forecast when it is sent again, and has one now. */
     val takesForecast: Boolean = false, val hasForecast: Boolean = false,
+    /** What the map calls the place of the weather; null when nobody has looked, empty when there is no name. */
+    val place: String? = null,
 ) {
     /** On the device. */
     val id get() = look.device.id(number)
@@ -115,9 +124,9 @@ class RouteStore(files: File) {
     fun same(gpx: Gpx): List<Saved> { val line = shape(gpx); val all = known().filterKeys { it.substringBefore(' ') == line }.values; return list.value.filter { it.number in all } }
     private fun known(): Map<String, Int> = if (numbers.exists()) json.decodeFromString(numbers.readText()) else emptyMap()
 
-    @Synchronized fun save(route: RouteModel, gpx: File, number: Int, name: String, look: Look, face: ByteArray, picture: ByteArray, kmh: Double, hasForecast: Boolean = false, poster: ByteArray? = null): Saved {
+    @Synchronized fun save(route: RouteModel, gpx: File, number: Int, name: String, look: Look, face: ByteArray, picture: ByteArray, kmh: Double, hasForecast: Boolean = false, poster: ByteArray? = null, place: String? = null): Saved {
         val parts = route.sections.map { Part(it.trail, minOf(it.to, route.metres) - it.from) }
-        val saved = Saved(number, name, route.metres, route.climb, route.plannedSeconds(kmh), parts, look, System.currentTimeMillis(), face.size.toLong(), look.weather, hasForecast)
+        val saved = Saved(number, name, route.metres, route.climb, route.plannedSeconds(kmh), parts, look, System.currentTimeMillis(), face.size.toLong(), look.weather, hasForecast, place)
         if (gpx != gpx(number)) write(gpx(number), gpx.readBytes())
         write(picture(number), picture)
         if (poster != null) write(poster(number), poster)
@@ -135,6 +144,11 @@ class RouteStore(files: File) {
     @Synchronized fun renew(number: Int, face: ByteArray) {
         val old = find(number) ?: return
         store(old.copy(bytes = face.size.toLong()), FacePacker.rename(face, old.name))
+    }
+
+    @Synchronized fun place(number: Int, name: String) {
+        val old = find(number) ?: return
+        store(old.copy(place = name), face(old).readBytes())
     }
 
     @Synchronized fun rename(number: Int, name: String) {

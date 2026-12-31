@@ -155,7 +155,7 @@ fun BoxScope.MainBar(here: Screen, go: (Screen) -> Unit, icon: ImageVector? = nu
     ) {
         LimitedText(1.15f) { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.clip(RoundedCornerShape(32.dp)).background(h.raised).padding(7.dp), Arrangement.spacedBy(3.dp)) {
-                for ((screen, sign, name) in listOf(Triple(Screen.ROUTES, Icons.map, "Routes"), Triple(Screen.REGIONS, Icons.download, "Maps"), Triple(Screen.SETTINGS, Icons.settings, "Settings"))) {
+                for ((screen, sign, name) in listOf(Triple(Screen.ROUTES, Icons.map, "Routes"), Triple(Screen.DEVICES, Icons.band, "Devices"), Triple(Screen.SETTINGS, Icons.settings, "Settings"))) {
                     val on = screen == here
                     Row(
                         Modifier.height(50.dp).clip(RoundedCornerShape(25.dp)).background(if (on) h.ink else Color.Transparent)

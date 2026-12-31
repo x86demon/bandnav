@@ -36,7 +36,7 @@ import kotlin.system.measureTimeMillis
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [31])
 class ForecastTest {
-    private val app get() = ApplicationProvider.getApplicationContext<BandNavApp>()
+    private val app get() = ApplicationProvider.getApplicationContext<BandNavApp>().also { it.air = null } // no real service in a test
     private val socket = ServerSocket(0)
     private var answer: String? = ""
 

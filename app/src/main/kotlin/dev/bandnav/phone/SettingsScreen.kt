@@ -6,8 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,10 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,122 +51,123 @@ import dev.bandnav.core.Scheme
 import dev.bandnav.core.Schemes
 import dev.bandnav.core.Trail
 
-private enum class Setting { LOOK, MARKS, MAP, SCREENS, WEATHER, KEY, DEVICE }
+private enum class Setting { SPEED, WEATHER, SEND, APPEARANCE }
 
+/** One row for each thing; what can be chosen opens from the bottom. */
 @Composable
-fun SettingsScreen(settings: Settings, keys: Keys, bandKey: BandKey, test: suspend (Provider, String) -> String, link: BandState, paired: List<Band>?, allow: () -> Unit, go: (Screen) -> Unit, about: () -> Unit) = Box(Modifier.fillMaxSize().background(hues.ground)) {
+fun SettingsScreen(settings: Settings, keys: Keys, test: suspend (Provider, String) -> String, maps: String, go: (Screen) -> Unit, page: (Screen) -> Unit) = Box(Modifier.fillMaxSize().background(hues.ground)) {
     var open by rememberSaveable { mutableStateOf<Setting?>(null) }
-    var keyOf by rememberSaveable { mutableStateOf<String?>(null) }
     val look = settings.look
-    fun change(next: Look) { settings.look = next }
     Column(Modifier.fillMaxSize()) {
         PageTitle("Settings")
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 112.dp)) {
-            GroupTitle("New routes start with")
+            GroupTitle("Routes")
             Group {
-                row(Icons.sun, "Look", "${(Schemes.all.find { it.id == look.scheme } ?: Schemes.dark).title}, ${look.layersText().replaceFirstChar { it.lowercase() }}") { open = Setting.LOOK }
-                row(Icons.flag, "Marks on the map", listOf(look.marksText()).plus(look.favourites).joinToString()) { open = Setting.MARKS }
-                row(Icons.map, "Map direction", look.map.short) { open = Setting.MAP }
-                row(Icons.phone, "Screens on the band", look.screensText()) { open = Setting.SCREENS }
-                if (look.device.gps) line { GpsChoice(look, ::change, Icons.target) }
-                switch("Vibration", look.vibrates, "Only while the screen of the band is on", Icons.band) { change(look.vibrating(it)) }
-                if (look.large) switch("Store the forecast", look.forecast, "Fetched when you send the watchface", Icons.sunCloud) { change(look.copy(forecast = it)) }
-            }
-            GroupTitle("Walking and weather")
-            Group {
-                line { Speed(settings.kmh) { settings.kmh = it } }
-                row(Icons.sunCloud, "Weather source", settings.weather.title) { open = Setting.WEATHER }
-            }
-            GroupTitle("Band or watch")
-            Group {
-                if (OFFERED.size > 1) row(Icons.band, "Device for new routes", settings.device?.let { "The connected one, else ${it.title}" } ?: "The connected one") { open = Setting.DEVICE }
-                line { Column {
-                    IconLine(Icons.share, "Send with")
-                    Choice(listOf(true to "BandNav", false to "Gadgetbridge"), settings.direct, Modifier.padding(vertical = 9.dp)) { settings.direct = it }
-                    Quiet(if (settings.direct) "BandNav connects itself. It sees the device, checks the match, and can send phone GPS." else "Gadgetbridge installs the watchface. It does not tell BandNav which device it is connected to.")
-                } }
-            }
-            if (settings.direct) {
-                GroupTitle("Paired with this phone")
-                Group {
-                    if (paired == null) row(Icons.search, "Show paired devices", "Asks for the permission Nearby devices", allow)
-                    else if (paired.isEmpty()) line { Quiet("None that BandNav knows, or Bluetooth is off.") }
-                    for (b in paired.orEmpty()) {
-                        val on = link.connection == Connection.ON && link.facts?.address == b.address
-                        val key = bandKey.has(b)
-                        row(if (key) Icons.check else Icons.warning, "${b.device?.title ?: b.name} ${b.tail}", if (!key) "Key needed to log in" else if (on) "Connected, key saved" else "Key saved, encrypted") { keyOf = b.address; open = Setting.KEY }
-                    }
-                }
-                Quiet("Each device has its own key.", Modifier.padding(start = 6.dp, top = 8.dp))
+                row(Icons.map, "New routes start with", listOf(look.schemeTitle, look.screensText().replaceFirstChar { it.lowercase() } + if (look.pages().size == look.device.pages.size) " screens" else "", "GPS " + look.source.title.replaceFirstChar { it.lowercase() }).joinToString()) { page(Screen.START) }
+                row(Icons.download, "Maps", maps) { page(Screen.REGIONS) }
+                row(Icons.hills, "Walking speed", "${speed(settings.kmh)} km/h") { open = Setting.SPEED }
+                row(Icons.sunCloud, "Weather", settings.weather.title) { open = Setting.WEATHER }
             }
             GroupTitle("App")
             Group {
-                line { Column { IconLine(Icons.moon, "Appearance"); Choice(Appearance.entries.map { it to it.title }, settings.appearance, Modifier.padding(top = 9.dp, bottom = 4.dp)) { settings.appearance = it } } }
-                row(Icons.info, "About BandNav", "Version, privacy and credits", about)
+                row(Icons.band, "Send with", if (settings.direct) "BandNav" else "Gadgetbridge") { open = Setting.SEND }
+                row(Icons.moon, "Appearance", settings.appearance.title) { open = Setting.APPEARANCE }
+                row(Icons.info, "About BandNav") { page(Screen.ABOUT) }
             }
         }
     }
     MainBar(Screen.SETTINGS, go)
     val close = { open = null }
+    @Composable fun choices(content: @Composable () -> Unit) = Column(Modifier.padding(horizontal = 16.dp).selectableGroup(), Arrangement.spacedBy(8.dp)) { content() }
     when (open) {
-        Setting.LOOK -> ChoiceSheet("Look", close) {
-            SchemeRow(look.scheme, { change(look.with(it)) }) { Sample(it, look.layers) }
-            LayerSwitches(look, Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp), ::change)
-        }
-        Setting.MARKS -> ChoiceSheet("Marks on the map", close) { MarkChoices(look, emptyList(), ::change) }
-        Setting.MAP -> ChoiceSheet("Map direction", close) { DirectionChoices(look, { null }, change = ::change) }
-        Setting.SCREENS -> ChoiceSheet("Screens on the band", close) { ScreenChoices(look, ::change) }
-        Setting.WEATHER -> ChoiceSheet("Weather source", close) {
-            Column(Modifier.padding(horizontal = 22.dp)) {
-                WeatherChoice.entries.forEachIndexed { i, w ->
-                    if (i > 0) HorizontalDivider(color = hues.line)
-                    Option(w.title, w.text, settings.weather == w) { settings.weather = w }
+        Setting.SPEED -> ChoiceSheet("Walking speed", close) { Speed(settings.kmh) { settings.kmh = it } }
+        Setting.WEATHER -> ChoiceSheet("Weather", close) {
+            choices {
+                for (w in WeatherChoice.entries) {
+                    Pick(settings.weather == w, w.title, w.text) { settings.weather = w }
                     if (settings.weather == w) w.keyed?.let { KeyField(keys, it, test) }
                 }
             }
         }
-        Setting.KEY -> BandKeySheet(bandKey, paired.orEmpty().find { it.address == keyOf }, close)
-        Setting.DEVICE -> DeviceSheet(look.device, link, close, "Routes you made keep their device.") { settings.device = it; open = null }
+        Setting.SEND -> ChoiceSheet("Send with", close) {
+            choices {
+                Pick(settings.direct, "BandNav", "Connects itself, can send phone GPS") { settings.direct = true }
+                Pick(!settings.direct, "Gadgetbridge", "Installs the watchface. No phone GPS.") { settings.direct = false }
+            }
+        }
+        Setting.APPEARANCE -> ChoiceSheet("Appearance", close) {
+            choices { for (a in Appearance.entries) Pick(settings.appearance == a, a.title, if (a == Appearance.PHONE) "Follows the phone" else null) { settings.appearance = a } }
+        }
         null -> {}
     }
 }
 
+private enum class Start { LOOK, MARKS, MAP, SCREENS, GPS }
+
+private val Look.schemeTitle get() = (Schemes.all.find { it.id == scheme } ?: Schemes.dark).title
+
+/** The choices a new route begins with. */
+@Composable
+fun StartScreen(settings: Settings, back: () -> Unit) = Column(Modifier.fillMaxSize().background(hues.ground)) {
+    var open by rememberSaveable { mutableStateOf<Start?>(null) }
+    val look = settings.look
+    fun change(next: Look) { settings.look = next }
+    TopBar("New routes start with", back)
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
+        Quiet("Each route can still be changed on its own.", Modifier.padding(horizontal = 6.dp))
+        GroupTitle("Map")
+        Group {
+            row(Icons.sun, "Look", "${look.schemeTitle}, ${look.layersText().replaceFirstChar { it.lowercase() }}") { open = Start.LOOK }
+            row(Icons.flag, "Marks on the map", listOf(look.marksText()).plus(look.favourites).joinToString()) { open = Start.MARKS }
+            row(Icons.map, "Map direction", look.map.short) { open = Start.MAP }
+        }
+        GroupTitle(if (look.large) "On the band" else "On the watch")
+        Group {
+            row(Icons.phone, "Screens", look.screensText()) { open = Start.SCREENS }
+            if (look.device.gps) row(Icons.target, "GPS", look.gps.title) { open = Start.GPS }
+            switch("Vibration", look.vibrates, if (look.device.awake) "Also with a dark screen" else "While the screen is on", Icons.band) { change(look.vibrating(it)) }
+            switch("Store the forecast", look.forecast, "Fetched when you send", Icons.sunCloud) { change(look.copy(forecast = it)) }
+        }
+    }
+    val close = { open = null }
+    when (open) {
+        Start.LOOK -> ChoiceSheet("Look", close) {
+            SchemeRow(look.scheme, { change(look.with(it)) }) { Sample(it, look.layers) }
+            DarkIsLighter(look)
+            LayerSwitches(look, Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp), ::change)
+        }
+        Start.MARKS -> ChoiceSheet("Marks on the map", close) { MarkChoices(look, emptyList(), ::change) }
+        Start.MAP -> ChoiceSheet("Map direction", close) { DirectionChoices(look, { null }, change = ::change) }
+        Start.SCREENS -> ChoiceSheet("Screens", close) { ScreenChoices(look, ::change) }
+        Start.GPS -> ChoiceSheet("GPS", close) { GpsChoices(look, ::change) }
+        null -> {}
+    }
+}
+
+/** For the row in Settings. */
+fun mapsText(installed: List<Installed>, jobs: Collection<Job>): String =
+    if (jobs.any { it.active }) "Downloading" else if (installed.isEmpty()) "None yet" else "${installed.size} ${if (installed.size == 1) "region" else "regions"}, ${megabytes(installed.sumOf { it.bytes })}"
+
 @Composable
 private fun GroupTitle(text: String) = Text(text, Modifier.padding(start = 6.dp, top = 18.dp, bottom = 8.dp).semantics { heading() }, color = hues.tint, style = Type.label)
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Speed(kmh: Double, change: (Double) -> Unit) = FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+private fun Speed(kmh: Double, change: (Double) -> Unit) = Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
     @Composable fun step(icon: ImageVector, label: String, to: Double) {
         val on = to in Settings.SPEEDS
-        Box(Modifier.size(48.dp).clip(CircleShape).background(hues.sunk.copy(alpha = if (on) 1f else 0.4f)).clickable(on, role = Role.Button) { change(to) }, Alignment.Center) {
-            Icon(icon, label, Modifier.size(22.dp), if (on) hues.ink else hues.muted)
+        Box(Modifier.size(60.dp).clip(CircleShape).background(hues.sunk.copy(alpha = if (on) 1f else 0.4f)).clickable(on, role = Role.Button) { change(to) }, Alignment.Center) {
+            Icon(icon, label, Modifier.size(24.dp), if (on) hues.ink else hues.muted)
         }
     }
-    Column(Modifier.padding(end = 8.dp)) {
-        Text("Walking speed", style = Type.strong)
-        Quiet("On flat ground")
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
         step(Icons.minus, "Slower", kmh - 0.5)
-        Text("${speed(kmh)} km/h", Modifier.widthIn(min = 82.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = Type.heading, textAlign = TextAlign.Center)
+        LimitedText(1.4f) { Text("${speed(kmh)} km/h", Modifier.widthIn(min = 130.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = Type.screen, textAlign = TextAlign.Center) }
         step(Icons.plus, "Faster", kmh + 0.5)
     }
+    Quiet("On flat ground. Used for arrival times.")
 }
 
 fun speed(kmh: Double): String = BandRoute.oneDigit(kmh).removeSuffix(".0")
-
-@Composable
-private fun Option(title: String, text: String, on: Boolean, choose: () -> Unit) = Row(
-    Modifier.fillMaxWidth().selectable(on, role = Role.RadioButton, onClick = choose).heightIn(min = 60.dp).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
-) {
-    val h = hues
-    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-        Text(title, style = Type.strong)
-        Text(text, color = h.muted, style = Type.small)
-    }
-    Box(Modifier.size(28.dp).background(if (on) h.accent else h.sunk, CircleShape), Alignment.Center) { if (on) Icon(Icons.check, null, Modifier.size(19.dp), h.onAccent) }
-}
 
 /** A made-up piece of map in the colours of a scheme. */
 @Composable

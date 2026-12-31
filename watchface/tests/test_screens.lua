@@ -120,7 +120,7 @@ package.preload.forecast = function() error("no forecast") end
 open(real); at(real, 1200); M.tap(480); M.tap(480); second(); shot("ahead_plain"); ok(icons() == "", "Ahead without a forecast")
 M.tap(480); second(); shot("trip_plain"); ok(icons() == "" and not find_text("°"), "no weather without weather")
 for _, c in ipairs {
-  { 4, 7, "4°", "xr" }, { -12, 15, "-12°", "xs" }, { 0, 0, "0°", "xc" }, { 21, 77, "21°", "" }, { 200, 7, nil, "" }, { nil, 7, nil, "" },
+  { 4, 7, "4°", "xr" }, { -12, 15, "-12°", "xs" }, { 0, 0, "0°", "xm" }, { 21, 77, "21°", "" }, { 200, 7, nil, "" }, { nil, 7, nil, "" },
 } do
   band_weather(c[1], c[2]); second()
   local w = find_text("°")
@@ -157,7 +157,7 @@ M.tap(480); band_weather(19, 0); second(); ok(find_text("^4°$") and icons() == 
 M.now = M.now + 9 * 3600; second(); ok(find_text("^19°$") and icons() == "xc", "Trip: the band helps when the forecast ends")
 -- New weather from a phone during the hike is better than the forecast from home, for an hour.
 M.now = M.now - 9 * 3600 + 60; second(); ok(find_text("^4°$"), "Trip: the forecast again")
-band_weather(18, 0); second(); ok(find_text("^18°$") and icons() == "xc", "Trip: weather that just came")
+band_weather(18, 0); second(); ok(find_text("^18°$") and icons() == "xm", "Trip: weather that just came")
 M.now = M.now + 30 * 60; second(); ok(find_text("^18°$"), "Trip: still after half an hour")
 M.now = M.now + 31 * 60; second(); ok(not find_text("^18°$"), "Trip: old after an hour")
 local t0 = 1000 * 3600
@@ -181,4 +181,32 @@ for d = 2970, 3000 do s = at(loop, d) end
 ok(s:find("%f[%d]0 m"), "opened again before the finish, then reached: " .. s)
 for _ = 1, 3 do M.tap(480) end
 s = second(); ok(tonumber(s:match("| (%d+) | m | walked") or 999) < 60, "the mix-up adds nothing to the distance walked: " .. s)
+-- Rain, night and daylight on Trip, at every hour of a day; the map corner and the top line keep their edges.
+do
+  local start = M.now
+  local noon = start - start % 86400 + 8 * 3600
+  local function trip_at(t, kinds, from)
+    M.now = t; local f = { from = from or t - t % 3600 }; for i = 1, #kinds do f[i] = { 4, kinds:sub(i, i) } end
+    package.loaded.forecast = nil; package.preload.forecast = function() return f end
+    open(real); at(real, 3000); second(); for _ = 1, 3 do M.tap(480) end; second(); return M.texts()
+  end
+  ok(trip_at(noon, "crrccccc"):find("Rain %d%d:00 %- %d%d:00"), "rain on the way: " .. M.texts()); shot("trip_rain")
+  ok(trip_at(noon, "sscccccc"):find("Snow until"), "snow now: " .. M.texts())
+  ok(trip_at(noon, ("r"):rep(72), noon - 50 * 3600):find("Old forecast: 2 days"), "old: " .. M.texts())
+  for hour = 0, 23 do
+    local s = trip_at(noon + hour * 3600, "crcccrrccc"); ok(not s:find("Error") and (s:find("sun") or s:find("Rain")), "words at " .. hour .. ": " .. s)
+    for _, w in ipairs(M.widgets) do if w.kind == "object" and M.visible(w) and w.parent and w.parent.p.h == 480 and w.p.y >= 170 and w.p.y <= 180 and w.p.h <= 20 then ok(w.p.x >= 40 and w.p.x + w.p.w <= 296, "inside the line at " .. hour .. ": " .. w.p.x .. " " .. w.p.w) end end
+    if hour == 7 or hour == 14 then shot("trip_h" .. hour) end
+  end
+  M.now = noon; package.preload.forecast = function() error("no forecast") end; package.loaded.forecast = nil; open(real)
+  local on, off = 0, 0
+  for s = 0, real.total, 40 do
+    at(real, s); second()
+    local compass = M.find("^z%d"); local sign
+    for _, w in ipairs(M.widgets) do if w.kind == "object" and M.visible(w) and w.p.w == 58 and w.p.h == 43 then sign = w end end
+    ok(compass and compass.p.x + 20 == 279, "the compass is over the middle of the sign")
+    if sign then on = on + 1; ok(sign.p.x + 58 == 308 and math.abs(sign.p.y + 21 - 70) <= 1 and compass.p.y == sign.p.y + 43 + 8, "the sign and the compass under it") else off = off + 1; ok(compass.p.y == 50, "the compass in the row") end
+  end
+  ok(on > 20, "signs: " .. on .. ", none: " .. off); M.now = start
+end
 print(string.format("%s: %d checks, %d failed", look, n, bad)); os.exit(bad == 0 and 0 or 1)

@@ -2,9 +2,26 @@
 -- files: what the watchface keeps in /data. buzzes: the kinds of vibration played. held: sensors that are open now.
 utf8 = nil -- the band does not have it
 local M = { widgets = {}, now = 1798000000, dev = {}, subs = {}, battery = 63, files = {}, buzzes = {}, held = 0 }
+-- M.sheets: what sheets.lua says. A part of a shared file is then known by its own name, as if it were a file.
+local function named(w)
+  if not (M.sheets and w.raw) then return end
+  local n = w.raw:match("^s(%d+)%.rle$")
+  if not n then w.p.src = w.raw; return end
+  local key = n .. " " .. -(w.p.offset_x or 0)
+  if not M.parts then M.parts = {}; for name, c in pairs(M.sheets) do M.parts[c[1] .. " " .. c[2]] = name .. ".rle" end end
+  w.p.src = M.parts[key] or "no part " .. key
+end
 local function widget(parent, p, kind) local w = { p = {}, kind = kind, hidden = false, parent = parent, clickable = kind == "object" }
   for k, v in pairs(p) do w.p[k] = v end
-  function w:set(q) for k, v in pairs(q) do self.p[k] = v end end
+  w.raw = p.src; named(w)
+  function w:set(q)
+    for k, v in pairs(q) do self.p[k] = v end
+    if q.src then
+      assert(not q.offset_x, "the offset comes after the file")
+      self.raw = q.src; self.p.src = q.src
+    end
+    if q.src or q.offset_x then named(self) end
+  end
   function w:add_flag(f) if f == 1 then self.hidden = true elseif f == 3 then self.bubbles = true elseif f == 4 then self.clickable = true end end
   function w:clear_flag(f) if f == 1 then self.hidden = false elseif f == 4 then self.clickable = false end end
   function w:onevent(e, cb) self.tap = cb end
@@ -13,6 +30,12 @@ package.preload.lvgl = function() return { Object = function(a, p) return widget
   OPA = function(x) return x end, EVENT = { SHORT_CLICKED = 7 }, FLAG = { HIDDEN = 1, SCROLLABLE = 2, EVENT_BUBBLE = 3, CLICKABLE = 4 }, ALIGN = { TOP_LEFT = 1, TOP_MID = 2, TOP_RIGHT = 3 },
   Font = function(_, s) return s end, Timer = function(t) M.timer = t; return { pause = function() t.paused = true end, resume = function() t.paused = false end } end } end
 package.preload.vibrator = function() return { type = setmetatable({}, { __index = function(_, k) return k end }), start = function(t) M.buzzes[#M.buzzes + 1] = t.type end } end
+-- Only these three were seen to work; another name can stop the device.
+package.preload.topic = function() return { subscribe = function(name, _, cb)
+  assert(name == "sensor_mag", "topic " .. name)
+  M.topics = (M.topics or 0) + 1; M.mag = cb
+  return { unsubscribe = function() M.topics = M.topics - 1; M.mag = nil end }
+end } end
 package.preload.dataman = function() return { subscribe = function(name, _, cb) if name == "systemStatusBattery" then cb(nil, M.battery * 256) elseif name == "healthStepCount" then M.steps = cb else M.subs[name] = cb end end } end
 SCRIPT_PATH = ""
 os.time = function() return M.now end
@@ -24,6 +47,7 @@ io.open = function(p, m)
     return s and { read = function() return s end, close = function() end } or nil
   end
   if not p:find("^/dev") then return real_open(p, m) end
+  if M.missing and M.missing[p] then return nil, "No such file", 2 end
   M.held = M.held + 1
   return { read = function() return M.dev[p] end, close = function() M.held = M.held - 1 end }
 end

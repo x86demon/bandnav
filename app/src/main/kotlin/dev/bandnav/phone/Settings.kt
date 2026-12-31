@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import dev.bandnav.core.Device
 import dev.bandnav.core.RouteModel
+import java.io.File
 
 enum class Appearance(val title: String) { PHONE("As phone"), LIGHT("Light"), DARK("Dark") }
 
@@ -17,10 +18,10 @@ class Settings(context: Context) {
     private var appearanceNow by mutableStateOf(Appearance.entries.find { it.name == store.getString("appearance", null) } ?: Appearance.PHONE)
     private var kmhNow by mutableStateOf(store.getFloat("kmh", RouteModel.KMH.toFloat()).toDouble().takeIf { it in SPEEDS } ?: RouteModel.KMH)
     private var weatherNow by mutableStateOf(WeatherChoice.entries.find { it.name == store.getString("weather", null) } ?: WeatherChoice.OPEN_METEO)
-    private var directNow by mutableStateOf(store.getBoolean("direct", false))
+    // Who used BandNav before it could connect by itself has Gadgetbridge, and keeps it.
+    private var directNow by mutableStateOf(if (store.contains("direct")) store.getBoolean("direct", false) else (store.all.isEmpty() && !File(context.filesDir, "numbers.json").exists()).also { new -> store.edit { putBoolean("direct", new) } })
 
     private var northNow by mutableStateOf(store.getBoolean("north", false))
-    private var broadcastNow by mutableStateOf(store.getBoolean("broadcast", false))
     private var refreshNow by mutableStateOf(store.getInt("refresh", 30).takeIf { s -> REFRESH.any { it.first == s } } ?: 30)
 
     private var togetherNow by mutableStateOf(store.getBoolean("together", false))
@@ -29,12 +30,18 @@ class Settings(context: Context) {
 
     // Whoever used BandNav before had a Band 9 Pro.
     private var chosenNow by mutableStateOf(if (store.contains("chosen")) store.getBoolean("chosen", false) else store.contains("look").also { old -> store.edit { putBoolean("chosen", old) } })
+    private var forgottenNow by mutableStateOf(store.getStringSet("forgotten", null).orEmpty().toSet())
     private var sureNow by mutableStateOf(store.getStringSet("sure", null).orEmpty().toSet())
 
     /** The device chosen last, or null. */
     var device: Device?
         get() = lookNow.device.takeIf { chosenNow }
         set(value) { if (value != null) { look = look.on(value); chosenNow = true; store.edit { putBoolean("chosen", true) } } }
+
+    /** Addresses of paired devices the user does not want to see here. */
+    var forgotten: Set<String>
+        get() = forgottenNow
+        set(value) { forgottenNow = value; store.edit { putStringSet("forgotten", value) } }
 
     /** Gadgetbridge is connected to this device: the user does not want to be asked again. */
     fun sure(device: Device) = device.name in sureNow
@@ -59,11 +66,6 @@ class Settings(context: Context) {
     var direct: Boolean
         get() = directNow
         set(value) { directNow = value; store.edit { putBoolean("direct", value) } }
-
-    /** The band gets the place of the phone during a hike. */
-    var broadcast: Boolean
-        get() = broadcastNow
-        set(value) { broadcastNow = value; store.edit { putBoolean("broadcast", value) } }
 
     /** The map of a hike has north up, not the direction of walking. */
     var northUp: Boolean

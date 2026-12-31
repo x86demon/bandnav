@@ -1,8 +1,32 @@
--- Text made of pictures, for a device that cannot write. Each letter is a picture, and words that never change are one picture each.
+-- Text made of pictures, for a device that cannot write, and icons that share a file.
 -- glyphs.lua comes from the app: which letters there are in which size and colour, how wide they are, and the words.
+-- sheets.lua too: small pictures stand side by side in a few files. For each the number of the file, the distance from its left edge, width and height.
 local lvgl = require("lvgl")
-local G = require("glyphs")
+local G, AT = require("glyphs"), require("sheets")
 local M = { colours = G.theme }
+local DEGREE = string.char(127) -- stands for the sign with two bytes
+
+-- What each widget shows now.
+local shown = setmetatable({}, { __mode = "k" })
+function M.image(parent, x, y, name, path)
+  local c, o = AT[name], nil
+  if c then
+    o = lvgl.Image(parent, { x = x, y = y, w = c[3], h = c[4], src = path .. "s" .. c[1] .. ".rle" })
+    if c[2] ~= 0 then o:set { offset_x = -c[2] } end -- always after the file: the device needs the width of the file first
+  else o = lvgl.Image(parent, { x = x, y = y, src = path .. name .. ".rle" }) end
+  shown[o] = { name, c }
+  return o
+end
+-- A widget shows either parts of files or whole files, never both.
+function M.change(o, name, path)
+  local old = shown[o]
+  if old[1] == name then return end
+  local a, b = old[2], AT[name]
+  old[1], old[2] = name, b
+  if not b then o:set { src = path .. name .. ".rle" }; return end
+  if not a or a[1] ~= b[1] then o:set { src = path .. "s" .. b[1] .. ".rle", w = b[3], h = b[4] }; o:set { offset_x = -b[2] }; return end
+  if a[3] ~= b[3] or a[4] ~= b[4] then o:set { w = b[3], h = b[4], offset_x = -b[2] } else o:set { offset_x = -b[2] } end
+end
 
 local function size_of(size)
   for _, s in ipairs(G.sizes) do if size <= s + 1 then return s end end
@@ -24,6 +48,7 @@ end
 
 function M.width(text, size)
   local w, s = 0, size_of(size)
+  text = text:gsub("°", DEGREE)
   for c in text:gmatch(".") do w = w + advance(c, s, G.theme.text) end
   return w
 end
@@ -46,19 +71,16 @@ function M.text(parent, x, y, w, size, colour, align, path)
   return setmetatable({ parent = parent, p = { x = x, y = y, w = w, text = "", text_color = colour, text_align = align }, want = size, size = size_of(size), path = path, pics = {}, n = 0 }, T)
 end
 
-function T:put(i, src, x, y)
+function T:put(i, name, x, y)
   local o = self.pics[i]
   if not o then
-    self.pics[i] = { w = lvgl.Image(self.parent, { x = x, y = y, src = src }), src = src, x = x, y = y, off = false }
+    self.pics[i] = { w = M.image(self.parent, x, y, name, self.path), x = x, y = y, off = false }
     o = self.pics[i]
     if self.hidden then o.w:add_flag(lvgl.FLAG.HIDDEN); o.off = true end
     return
   end
-  local new
-  if o.src ~= src then new = new or {}; new.src = src; o.src = src end
-  if o.x ~= x then new = new or {}; new.x = x; o.x = x end
-  if o.y ~= y then new = new or {}; new.y = y; o.y = y end
-  if new then o.w:set(new) end
+  M.change(o.w, name, self.path)
+  if o.x ~= x or o.y ~= y then o.x, o.y = x, y; o.w:set { x = x, y = y } end
 end
 
 function T:show()
@@ -74,7 +96,7 @@ end
 function T:draw()
   local p, s, n = self.p, self.size, 0
   local y = p.y + math.floor((self.want - s) * 0.93 + 0.5) - math.floor(s * 0.17 + 0.5)
-  local whole = lines(p.text, self.want, p.w)
+  local whole = lines((p.text:gsub("°", DEGREE)), self.want, p.w)
   for i, line in ipairs(whole) do
     local word = G.words[key(s, p.text_color) .. "_" .. line]
     local tw = word and word[2] or M.width(line, self.want)
@@ -82,7 +104,7 @@ function T:draw()
     local at = y + (i - 1) * math.floor(s * 1.35)
     if word then
       n = n + 1
-      self:put(n, self.path .. "word" .. word[1] .. ".rle", x - 1, at)
+      self:put(n, "word" .. word[1], x - 1, at)
     else
       for c in line:gmatch(".") do
         if c ~= " " then
@@ -91,7 +113,7 @@ function T:draw()
             local other = tonumber(k:match("^%d+"))
             n = n + 1
             -- A letter of another size stands on the same line.
-            self:put(n, self.path .. name .. ".rle", x - 1, at + math.floor((s - other) * 1.1 + 0.5))
+            self:put(n, name, x - 1, at + math.floor((s - other) * 1.1 + 0.5))
           end
         end
         x = x + advance(c, s, p.text_color)

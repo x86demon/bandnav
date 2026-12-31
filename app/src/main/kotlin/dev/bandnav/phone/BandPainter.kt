@@ -29,7 +29,7 @@ enum class Page(val title: String) { MAP("Map"), OVERVIEW("Overview"), TURN("Nex
 val Device.pages: List<Page> get() = when (layout) {
     Layout.LARGE -> Page.entries - Page.CLIMB
     Layout.NARROW -> Page.entries - Page.OVERVIEW - Page.SETTINGS
-    Layout.WIDE -> Page.entries - Page.CLIMB - Page.SETTINGS
+    Layout.WIDE -> Page.entries - Page.CLIMB
 }
 
 fun Look.pages(): List<Page> = device.pages.filter {
@@ -90,9 +90,11 @@ open class BandPainter(private val files: FaceFiles, val pictures: LookPictures,
         }
     }
 
-    private var byPhone = false
+    protected var byPhone = false
+    private var stored = pictures.look.weather
+    protected fun shows(look: Look) { byPhone = look.source == Gps.PHONE; stored = look.weather }
 
-    open fun draw(c: Canvas, page: Page, along: Double, look: Look, panel: Boolean = false, tile: (Int) -> Bitmap?) = when (page.also { byPhone = look.source == Gps.PHONE }) {
+    open fun draw(c: Canvas, page: Page, along: Double, look: Look, panel: Boolean = false, tile: (Int) -> Bitmap?) = when (page.also { shows(look) }) {
         Page.MAP -> map(c, along, panel, tile)
         Page.OVERVIEW -> overview(c, along)
         Page.TURN -> turn(c, along)
@@ -118,15 +120,16 @@ open class BandPainter(private val files: FaceFiles, val pictures: LookPictures,
         }
         marks(c, along, panel)
         icon(c, "m" + dir16(route.path.bearing(along - 8, along + 8) - up), MX - 24, markerY(panel) - 24)
-        if (follow) icon(c, "z$up", 276, 108)
-
         val m = band.manoeuvre(along)
-        box(c, 12, 44, if (m.change != null) 208 else 144, 52, theme.bg, 26f)
-        icon(c, "n${m.action}", 20, 48)
-        text(c, BandRoute.metres(m.metres), 70, 55, 24, theme.text)
+        val far = BandRoute.metres(m.metres)
+        val next = 76 + BandText.width(far, 24) + 12
+        box(c, 14, 42, next - 14 + if (m.change != null) 58 else 2, 56, theme.bg, 24f)
+        icon(c, "n${m.action}", 24, 45)
+        text(c, far, 76, 56, 24, theme.text)
         val here = band.here(along)
-        m.change?.let { sign(c, 162, 52, 48, 36, if (it == Trail.NONE) here.trail else it); if (it == Trail.NONE) icon(c, "end", 162, 52) }
-        if (here.trail != Trail.NONE) sign(c, 264, 48, 58, 43, here.trail)
+        m.change?.let { sign(c, next, 52, 48, 36, if (it == Trail.NONE) here.trail else it); if (it == Trail.NONE) icon(c, "end", next, 52) }
+        if (here.trail != Trail.NONE) sign(c, 250, 49, 58, 43, here.trail)
+        icon(c, if (follow) "z$up" else "zn", 259, if (here.trail != Trail.NONE) 100 else 50)
 
         box(c, 0, 430, W, 50, theme.bg)
         // Before a turn the street is more important.
@@ -176,7 +179,7 @@ open class BandPainter(private val files: FaceFiles, val pictures: LookPictures,
             val (dx, dy) = when (up) { 90 -> -n to -e; 180 -> -e to n; 270 -> n to e; else -> e to -n }
             val x = floor(MX + dx + 0.5).toInt()
             val y = floor(markerY(panel) + dy + 0.5).toInt()
-            if (x < 24 || x > W - 24 || y < 120 || y > 406 || follow && x > 250 && y < 174) continue
+            if (x < 24 || x > W - 24 || y < 120 || y > 406 || x > 225 && y < 166) continue
             icon(c, "b" + m.kind.letter, x - 25, y - 25)
             if (--room == 0) return
         }
@@ -247,7 +250,7 @@ open class BandPainter(private val files: FaceFiles, val pictures: LookPictures,
                 val temp = "${s.temp}°"
                 val left = 310 - BandText.width(temp, 28) - 4 - 26
                 text(c, temp, 310, y - 17, 28, theme.text, right = true)
-                s.kind?.let { icon(c, "y$it", left, y - 10) }
+                s.kind?.let { icon(c, "y" + sky(it, times[i]), left, y - 10) }
                 room = left - 8 - 102
             }
             text(c, BandText.cut(what(p), 20, room), 102, y - 8, 20, theme.muted)
@@ -265,24 +268,17 @@ open class BandPainter(private val files: FaceFiles, val pictures: LookPictures,
         val left = band.seconds(along, total.toDouble()).toLong()
         val now = start + walked
         val arrive = now + left
-        val sunset = BandText.sunset(now, route.ground.lat0, route.ground.lon0)
+        val light = BandText.arrival(now, arrive, route.ground.lat0, route.ground.lon0)
         box(c, 18, 44, 300, 184, theme.card, 22f)
         text(c, "Arrive in " + BandText.span(left), 40, 52, 24, theme.text)
         text(c, clock(total.toDouble()), 40, 78, 52, theme.text)
-        BandText.at(forecast, now)?.let { s ->
+        weather(now)?.let { s ->
             text(c, "${s.temp}°", 298, 92, 40, theme.text, right = true)
-            s.kind?.let { icon(c, "x$it", 262, 60) }
+            s.kind?.let { icon(c, "x" + sky(it, now), 262, 60) }
         }
-        val finish = maxOf(arrive, sunset ?: arrive) + 1800
-        fun at(t: Long) = 40 + floor(((t - start).toDouble() / (finish - start)).coerceIn(0.0, 1.0) * 256).toInt()
-        box(c, 40, 176, 256, 8, theme.soft, 4f)
-        box(c, 40, 176, maxOf(8, at(sunset ?: finish) - 40), 8, theme.day, 4f)
-        box(c, 40, 176, maxOf(8, at(now) - 40), 8, theme.muted, 4f)
-        box(c, at(now) - 3, 171, 6, 18, theme.text, 3f)
+        val at = daylight(c, 40, 174, 256, 12, now, arrive, maxOf(light.end, arrive) + 1800)
         icon(c, "ef2", at(arrive) - 12, 142)
-        val spare = sunset?.minus(arrive)
-        val light = if (spare == null) "no sunset today" else if (spare >= 0) BandText.span(spare) + " before sunset" else BandText.span(-spare) + " after sunset"
-        text(c, light, 40, 192, 22, if (spare != null && spare < 3600) theme.alert else theme.text)
+        text(c, rain(light, now, arrive) ?: light.words, 40, 192, 22, if (light.warning) theme.alert else theme.text)
 
         // While GPS sleeps with the screen, the distance walked is not known: its row is left out.
         val few = look.gps != Gps.ALWAYS
@@ -315,7 +311,26 @@ open class BandPainter(private val files: FaceFiles, val pictures: LookPictures,
         head(c, along)
     }
 
-    private fun down(along: Double): Int {
+    protected fun weather(now: Long) = if (stored) BandText.at(forecast, now) else null
+    /** A clear sky has a moon at night. */
+    protected fun sky(kind: Char, time: Long) = if (kind == 'c' && BandText.night(time, route.ground.lat0, route.ground.lon0)) 'm' else kind
+    private fun wet(now: Long, arrive: Long) = if (stored) BandText.wet(forecast, now, arrive) else emptyList()
+    /** Rain is told only while the light is no problem. */
+    protected fun rain(light: BandText.Arrival, now: Long, arrive: Long) = if (light.warning) null else BandText.words(wet(now, arrive), now, arrive)
+
+    /** The line of the day: daylight on dark, the part behind you, rain on the lower half, and where you are now. Gives the place of a time. */
+    protected fun daylight(c: Canvas, x: Int, y: Int, w: Int, h: Int, now: Long, arrive: Long, end: Long): (Long) -> Int {
+        fun at(t: Long) = floor(((t - start).toDouble() / maxOf(1, end - start)).coerceIn(0.0, 1.0) * w).toInt()
+        fun part(from: Long, to: Long, top: Int, tall: Int, colour: Int, radius: Float) = minOf(at(from), w - 6).let { box(c, x + it, top, maxOf(6, at(to) - it), tall, colour, radius) }
+        box(c, x, y, w, h, theme.gentle, 5f)
+        for ((from, to) in BandText.light(start, end, route.ground.lat0, route.ground.lon0).take(2)) part(from, to, y, h, theme.day, 5f)
+        if (at(now) >= 6) box(c, x, y, at(now), h, theme.muted, 5f)
+        for (s in wet(now, arrive).take(3)) part(s.from, s.to, y + h / 2, h / 2, theme.trails.getValue(Trail.BLUE), 3f)
+        box(c, x + minOf(w - 6, at(now)), y - 4, 6, h + 8, theme.text, 3f)
+        return { x + at(it) }
+    }
+
+    protected fun down(along: Double): Int {
         val h = route.heights
         val i = h.indexOfFirst { it.at >= along }.let { if (it < 0) h.lastIndex else maxOf(1, it) }
         val a = h[i - 1]
@@ -326,23 +341,28 @@ open class BandPainter(private val files: FaceFiles, val pictures: LookPictures,
 
     private fun settings(c: Canvas, along: Double, look: Look) {
         box(c, 0, 0, W, H, theme.bg)
-        val both = look.map == MapChoice.BOTH
-        val tall = if (both) 115 else 150
-        val buttons = listOfNotNull(
-            Triple("sa", "Map", "Follows route").takeIf { both },
-            Triple(if (look.gps == Gps.PHONE) "sp" else "sg", "GPS", when (look.gps) { Gps.ALWAYS -> "Always on"; Gps.SCREEN -> "Screen on only"; Gps.PHONE -> "From phone" }),
-            Triple(if (look.vibrates) "sv" else "so", "Vibration", if (look.vibrates) "On" else "Off"),
-        )
-        for ((i, b) in buttons.withIndex()) {
-            val y = 48 + i * (tall + 10)
-            val m = tall / 2
-            box(c, 18, y, 300, tall, theme.card, 26f)
-            icon(c, b.first, 38, y + m - 22)
-            text(c, b.second, 100, y + m - 36, 21, theme.muted)
-            text(c, b.third, 100, y + m - 6, 28, theme.text)
+        for ((i, b) in buttons(look, "Screen on only").withIndex()) {
+            val y = 48 + i * 125
+            box(c, 18, y, 300, 115, if (b.on) theme.card else theme.pale, 26f)
+            icon(c, b.icon, 38, y + 35)
+            text(c, b.title, 100, y + 21, 21, if (b.on) theme.muted else theme.faint)
+            text(c, b.value, 100, y + 51, 28, if (b.on) theme.text else theme.faint)
         }
         text(c, "Tap here for the map", W / 2, 422, 20, theme.muted, middle = true)
         head(c, along)
+    }
+
+    protected class Button(val icon: String, val title: String, val value: String, val on: Boolean = true)
+
+    /** Always three. One without a choice is pale: the map with only one map, GPS where only the phone has one. */
+    protected fun buttons(look: Look, screen: String): List<Button> {
+        val both = look.map == MapChoice.BOTH
+        val phone = look.source == Gps.PHONE
+        return listOf(
+            Button((if (both) "s" else "d") + if (follow) "a" else "n", "Map", if (follow) "Follows route" else "North up", both),
+            Button((if (device.gps) "s" else "d") + if (phone) "p" else "g", "GPS", when (look.source) { Gps.ALWAYS -> "Always on"; Gps.SCREEN -> screen; Gps.PHONE -> "From phone" }, device.gps),
+            Button(if (look.vibrates) "sv" else "so", "Vibration", if (look.vibrates) "On" else "Off"),
+        )
     }
 
     /** What TalkBack reads for the band. */
@@ -354,10 +374,13 @@ open class BandPainter(private val files: FaceFiles, val pictures: LookPictures,
 
     protected open fun head(c: Canvas, along: Double) {
         box(c, 0, 0, W, 40, theme.bg)
-        icon(c, if (byPhone) "cg" else "ig", 40, 9)
-        text(c, clock(along), 72, 6, 24, theme.text)
-        icon(c, "if", 186, 10)
-        text(c, BandRoute.metres(total - along), 296, 6, 24, theme.text, right = true)
+        val left = BandRoute.metres(total - along)
+        val flag = 308 - BandText.width(left, 24) - 24
+        icon(c, if (byPhone) "cg" else "ig", 28, 9)
+        text(c, clock(along), 55, 6, 24, theme.text)
+        text(c, "63 %", (121 + flag) / 2, 8, 20, theme.muted, middle = true)
+        icon(c, "if", flag, 10)
+        text(c, left, 308, 6, 24, theme.text, right = true)
     }
 
     /** The painted sign: white, the colour, white. Black gets a thin white line at the sides and a taller stripe. */
@@ -381,7 +404,7 @@ open class BandPainter(private val files: FaceFiles, val pictures: LookPictures,
     protected fun clock(at: Double) = ((9 * 3600 + band.seconds(0.0, at)) / 60).let { "%02d:%02d".format(it / 60 % 24, it % 60) }
 
     protected fun dir16(a: Double) = floor(a / 22.5 + 0.5).toInt().mod(16)
-    protected fun icon(c: Canvas, name: String, x: Int, y: Int) = c.drawBitmap(files.icon(base, name), x.toFloat(), y.toFloat(), picture)
+    protected fun icon(c: Canvas, name: String, x: Int, y: Int) = c.drawBitmap(files.icon(base, name, device), x.toFloat(), y.toFloat(), picture)
 
     protected fun box(c: Canvas, x: Int, y: Int, w: Int, h: Int, colour: Int, radius: Float = 0f) {
         fill.color = colour
@@ -392,7 +415,7 @@ open class BandPainter(private val files: FaceFiles, val pictures: LookPictures,
         label.textSize = size.toFloat()
         label.color = colour
         label.textAlign = if (right) Paint.Align.RIGHT else if (middle) Paint.Align.CENTER else Paint.Align.LEFT
-        c.drawText(device.shown(s), x.toFloat(), y + size * 0.93f, label)
+        c.drawText(s.split('°').joinToString("°", transform = device::shown), x.toFloat(), y + size * 0.93f, label)
     }
 
     companion object {

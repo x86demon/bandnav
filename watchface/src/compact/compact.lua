@@ -1,21 +1,39 @@
--- Hike watchface for narrow bands and for watches, started by main.lua. The place comes from the phone, see phone.lua.
--- A tap shows the next screen: Map, Overview (wide), Next turn, Climb (narrow), Ahead, Trip. On a wide screen a tap on the bottom of the map shows the climb.
+-- Hike watchface for narrow bands and for watches, started by main.lua. The place comes from the GPS of the watch, see gps.lua, or from the phone, see phone.lua.
+-- A tap shows the next screen: Map, Overview (wide), Next turn, Climb (narrow), Ahead, Trip, Settings (wide). On a wide screen a tap on the bottom of the map shows the climb.
 local lvgl = require("lvgl")
-local trail, ahead, map, trip, buzz = require("trail"), require("ahead"), require("trailmap"), require("trip"), require("buzz")
+local trail, ahead, map, trip, buzz, weather = require("trail"), require("ahead"), require("trailmap"), require("trip"), require("buzz"), require("weather")
 local function optional(name) local ok, t = pcall(require, name); return ok and type(t) == "table" and t or nil end
 local screen, setup = require("screen"), optional("setup") or {}
 local streets, marks = optional("streets") or {}, optional("marks") or {}
+local forecast = optional("forecast") -- hourly weather, stored by the app
 local letters = optional("letters") -- only for a device that cannot write text
 assert(type(map.tiles) == "table", "no map pictures")
 local W, H, NARROW = screen.w, screen.h, screen.narrow
 local M = W // 2
 local TOP = NARROW and 66 or 54 -- the height of the first line
-local follow = setup.map ~= "north" and type(map.plan) == "table" and #map.plan > 0 and type(map.turned) == "table"
+-- Of a wide screen: everything is larger on a large one. Icons are 1.15 times as large there. L and R are the edges of what stands at the left and the right,
+-- ROW the middle of the row with the next turn.
+local BIG = not NARROW and W > 400
+local L, R, ROW = BIG and 48 or 40, BIG and 382 or 350, BIG and 92 or 88
+local function k(n) return BIG and math.floor(n * 1.15 + 0.5) or n end
+local function pick(a, b) if BIG then return b end return a end
 local phone = require("phone").new(map.pts)
+local settings = require("settings")
+local set = settings.load(setup, map)
+local follow = set.map == "route" -- the map turns with the route
+if package and package.loaded then package.loaded.gps, package.loaded.dark = nil, nil end -- another watchface may have left its own
+local own = screen.gps and require("gps").new() or nil
+local night = own and require("dark")
+-- On a Redmi Watch 4 some kinds of vibration never end, and only a restart stops them. This one was tried there.
+local function buzz_now(kind) buzz.play(letters and "NOTIFICATION" or kind) end
+if not own then set.gps = "phone" end
+local gps = set.gps ~= "phone" and own or nil -- nil: only the phone knows the place
 local theme = require("theme")
 local SP = theme.path or "" -- set by main.lua
 local BG, WHITE, MUTED, AMBER, DARK = theme.bg, theme.text, theme.muted, theme.alert, theme.soft
 local CARD, UNIT, COLOUR = theme.card or DARK, theme.unit or MUTED, theme.trail
+local PALE, FAINT = theme.pale or CARD, theme.faint or MUTED -- a button without a choice
+local RAIN, NIGHT = COLOUR.blue, theme.gentle or DARK
 local NAME = { red = "Red trail", blue = "Blue trail", green = "Green trail", yellow = "Yellow trail", black = "Black trail", none = "No marks" }
 local LEFT, MID, RIGHT = lvgl.ALIGN.TOP_LEFT, lvgl.ALIGN.TOP_MID, lvgl.ALIGN.TOP_RIGHT
 
@@ -30,8 +48,15 @@ local function text(parent, x, y, w, size, colour, align)
   if letters then return letters.text(parent, x, y, w, size, colour or WHITE, align or LEFT, SP) end
   return lvgl.Label(parent, { x = x, y = y, w = w, text = "", text_color = colour or WHITE, text_font = lvgl.Font("MiSans-Regular", size), text_align = align or LEFT })
 end
+-- On a wide screen y is the one of the drawings. A label begins a little lower than text made of pictures.
+local function words(parent, x, y, w, size, colour, align) return text(parent, x, letters and y or y + math.floor(size * 0.15 + 0.5), w, size, colour, align) end
+-- Where a text begins whose digits have their middle on this line.
+local function middle(line, size) return math.floor(letters and line - 0.574 * size - 1.5 or line - 0.724 * size + 0.5) end
 local PIC = letters and ".rle" or ".png"
-local function image(parent, x, y, name) return lvgl.Image(parent, { x = x, y = y, src = SP .. name .. PIC }) end
+local function image(parent, x, y, name)
+  if letters then return letters.image(parent, x, y, name, SP) end
+  return lvgl.Image(parent, { x = x, y = y, src = SP .. name .. PIC })
+end
 -- Every change makes the device draw again, so put, hide and src pass on only what is new.
 local kept, hidden = {}, {}
 local function put(w, values)
@@ -48,15 +73,18 @@ local function hide(w, yes)
   if yes then w:add_flag(lvgl.FLAG.HIDDEN) else w:clear_flag(lvgl.FLAG.HIDDEN) end
   hidden[w] = yes
 end
-local function src(w, name) put(w, { src = SP .. name .. PIC }) end
+local function src(w, name)
+  if letters then return letters.change(w, name, SP) end
+  put(w, { src = SP .. name .. PIC })
+end
 local function dir16(a) return math.floor(a / 22.5 + 0.5) % 16 end
 local function width(s, size) return letters and letters.width(s, size) or trip.width(s, size) end
 local function cut(s, size, room) return trip.cut(s, size, room, width) end
 
 local root = box(nil, 0, 0, W, H)
-local MAP, OVER, TURN, CLIMB, AHEAD, TRIP = 1, 2, 3, 4, 5, 6
+local MAP, OVER, TURN, CLIMB, AHEAD, TRIP, SET = 1, 2, 3, 4, 5, 6, 7
 local pages = {}
-for i = 1, 6 do pages[i] = box(root, 0, 0, W, H) end
+for i = 1, 7 do pages[i] = box(root, 0, 0, W, H) end
 local legs = ahead.legs(map)
 local points = ahead.points(map, legs, map.points, marks)
 local HILLS = #legs > 0
@@ -117,31 +145,43 @@ local WORDS = { "Straight on", "Turn left", "Turn right", "Slightly left", "Slig
 local function icon_of(p) return p.kind == "pick" and "e" .. p.icon or ICON[p.kind] end
 
 -- 1. Map.
-local BAR_Y = H - (NARROW and 88 or 58)
+local BAR_Y = H - (NARROW and 88 or BIG and 64 or 58)
 local MID_Y, LOW_Y = screen.mid, screen.low -- where you are; lower on the map that follows the route
 local pool, shown, signs = {}, {}, {}
-for i = 1, (W // map.tile + 2) * (H // map.tile + 2) do pool[i] = image(pages[MAP], 0, 0, "ef"); hide(pool[i], true) end
+for i = 1, (W // map.tile + 2) * (H // map.tile + 2) do pool[i] = lvgl.Image(pages[MAP], { x = 0, y = 0, src = SP .. "k0" .. PIC }); hide(pool[i], true) end
 for i = 1, math.min(6, #marks) do signs[i] = image(pages[MAP], 0, 0, "bh"); hide(signs[i], true) end
 local marker = image(pages[MAP], M - 24, MID_Y - 24, "m0")
-local TX, TY, TW = NARROW and M - 86 or 24, NARROW and 72 or 60, NARROW and 172 or 142
-local m_turn = box(pages[MAP], TX, TY, TW, NARROW and 46 or 52, BG, 22)
-local m_turn_i, m_turn_l = image(m_turn, NARROW and 0 or 6, NARROW and 1 or 4, "n14"), text(m_turn, NARROW and 44 or 54, NARROW and 8 or 11, 82, 24)
+local TX, TY = NARROW and M - 86 or L - 14, NARROW and 72 or ROW - 28
+local m_turn = box(pages[MAP], TX, TY, 172, NARROW and 46 or 56, BG, NARROW and 22 or 24)
+local TEXT_X, TS = NARROW and 44 or 18 + k(44), pick(24, 28)
+local m_turn_i = image(m_turn, NARROW and 0 or 10, NARROW and 1 or 28 - math.floor(24.5 * k(100) / 100 + 0.5), "n14")
+local m_turn_l = NARROW and text(m_turn, 44, 8, 82, 24) or words(m_turn, TEXT_X, middle(28, TS), pick(100, 120), TS)
 -- Beside the arrow: the sign to look for after the next manoeuvre. A narrow screen shows there the present sign until the trail changes.
-local m_next = sign(m_turn, NARROW and 124 or 142, NARROW and 5 or 8, 48, 36)
+local m_next = sign(m_turn, 124, NARROW and 5 or 28 - k(36) // 2, k(48), k(36))
 local m_end = image(m_next.box, 0, 0, "end") -- the marks end there
-local m_sign, m_north
-if not NARROW then m_sign, m_north = sign(pages[MAP], W - 90, 62, 58, 43), image(pages[MAP], W - 80, 116, "z0") end
+-- In the same row at the right the sign of the present trail, the compass under it. Without marks the compass is in the row.
+local m_sign, m_north, corner
+if not NARROW then
+  m_sign, m_north = sign(pages[MAP], R - k(58), ROW - k(43) // 2, k(58), k(43)), image(pages[MAP], R - k(58) // 2 - k(40) // 2, ROW - k(40) // 2, "z0")
+  -- With both maps a tap on this corner turns the map. It is not inside the page: its tap must not also change the screen.
+  if set.both then corner = box(root, R - k(58) - 16, TOP, W - R + k(58) + 16, ROW + k(43) // 2 + 8 + k(40) + 10 - TOP); corner:set { bg_opa = lvgl.OPA(0) } end
+end
 local m_bar = box(root, 0, BAR_Y, W, H - BAR_Y) -- not inside the page: on a wide screen its tap must not also change the screen
 local m_icon, m_way, m_name, m_value
 if NARROW then m_name, m_value = text(m_bar, 12, 8, W - 24, 22, WHITE, MID), text(m_bar, M - 60, 38, 120, 20, MUTED, MID)
-else m_icon, m_way, m_name, m_value = image(m_bar, 63, 9, "ph"), image(m_bar, W - 94, 9, "j0"), text(m_bar, 100, 10, W - 166, 24), text(m_bar, W - 186, 10, 120, 24, WHITE, RIGHT) end
-local panel, panel_on, p_icon, p_rest, p_far, p_time, p_graph
+else
+  local mid = pick(26, 29)
+  local y = middle(mid, TS)
+  m_icon, m_way = image(m_bar, L - 1, mid - k(30) // 2, "ph"), image(m_bar, R - k(30), mid - k(30) // 2, "j0")
+  m_name, m_value = words(m_bar, L + k(30) + 8, y, R - L - k(30) - 8, TS), words(m_bar, R - 130, y, 130, TS, WHITE, RIGHT)
+end
+local panel, panel_on, leg_ = nil, nil, {}
 if not NARROW then
-  panel = box(root, 0, H - 172, W, 114)
+  panel = box(root, 0, BAR_Y - 114, W, 114)
   if HILLS then
-    p_icon, p_rest = image(panel, 39, 11, "eu"), text(panel, 68, 7, 90, 24)
-    p_far, p_time = text(panel, M - 36, 7, 100, 24, MUTED, MID), text(panel, W - 138, 7, 100, 24, MUTED, RIGHT)
-    p_graph = graph(panel, 36, 112, 62, 36, (W - 72) // 36)
+    leg_.icon, leg_.rest = image(panel, L - 1, 11, "eu"), text(panel, L + k(26), 7, 110, TS)
+    leg_.far, leg_.time = text(panel, M - 36, 7, 110, TS, MUTED, MID), text(panel, R - 100, 7, 100, TS, MUTED, RIGHT)
+    leg_.graph = graph(panel, 36, 112, pick(62, 58), 36, (W - 72) // 36)
   else
     text(panel, 0, 40, W, 24, WHITE, MID):set { text = map.flat and (map.flat > 0 and "Flat route, " .. map.flat .. " m" or "Flat route") or "No heights in this route" }
   end
@@ -153,11 +193,11 @@ local function show_row(icon, name, value, quiet, way)
     put(m_value, { text = value })
     return
   end
-  local x, right = icon and 100 or 66, way and W - 102 or W - 66
+  local x, right = icon and L + k(30) + 8 or L, way and R - k(30) - 6 or R
   hide(m_icon, not icon)
   if icon then src(m_icon, icon) end
-  put(m_name, { x = x, text = cut(name, 24, right - x - 10 - width(value, 24)), text_color = quiet and MUTED or WHITE })
-  put(m_value, { x = right - 120, text = value })
+  put(m_name, { x = x, text = cut(name, TS, right - x - 10 - width(value, TS)), text_color = quiet and MUTED or WHITE })
+  put(m_value, { x = right - 130, text = value })
   hide(m_way, not way)
   if way then src(m_way, "j" .. way) end
 end
@@ -167,7 +207,7 @@ local function planned(along)
   for _, p in ipairs(map.plan) do if along >= p[1] then up = p[2] else break end end
   return up
 end
-phone.friends = require("friends").new(setup.stamp, pages[MAP], box, text, { 26, TY + 76, W - 26 }, function() return setup.vibration ~= false end)
+phone.friends = require("friends").new(setup.stamp, pages[MAP], box, text, { 26, TY + 76, W - 26 }, function() return set.vibration end)
 local facing
 local function map_up(along)
   if not follow then return 0 end
@@ -190,9 +230,9 @@ local function draw_signs(left, top, up)
     if n == #signs then break end
     local px, py = pixels(m[1], m[2], up)
     local x, y = math.floor(px - left + 0.5), math.floor(py - top + 0.5)
-    if x >= 24 and x <= W - 24 and y >= TY + 76 and y <= BAR_Y - 24 and not (m_north and follow and x > W - 106 and y < 180) then
+    if x >= 24 and x <= W - 24 and y >= TY + 76 and y <= BAR_Y - 24 and not (m_north and x > R - k(58) - 24 and y < ROW + 100) then
       n = n + 1
-      put(signs[n], { src = SP .. "b" .. m[3] .. PIC, x = x - 25, y = y - 25 })
+      src(signs[n], "b" .. m[3]); put(signs[n], { x = x - 25, y = y - 25 })
       hide(signs[n], false)
     end
   end
@@ -231,13 +271,15 @@ local function draw_map(x, y, up, my)
   end
   for i = 1, #pool do hide(pool[i], not (shown[i] and want[shown[i]])) end
   draw_signs(left, top, up)
-  phone.friends:draw(os.time(), function(a, b) local qx, qy = pixels(a, b, up); return qx - left, qy - top end, M, my, (panel_on and H - 172 or BAR_Y) - 26)
+  phone.friends:draw(os.time(), function(a, b) local qx, qy = pixels(a, b, up); return qx - left, qy - top end, M, my, (panel_on and BAR_Y - 114 or BAR_Y) - 26)
 end
 
 local r, pos, live, heading -- what the screens show
+local note -- what is wrong, for the page Ahead
 local course -- where you walked last
-local covered -- a message lies over the upper part
 local draw = {}
+local arrow = {} -- for pages with an arrow that turns with the compass: draws only that
+local map_side = 0 -- the side of the map that is up now
 draw[MAP] = function(now)
   local x, y = pos and pos[1], pos and pos[2]
   if panel then
@@ -245,9 +287,9 @@ draw[MAP] = function(now)
     if panel_on and HILLS then
       local leg, up, rest, far, at = climb(now, r)
       if leg then
-        src(p_icon, up and "eu" or "ed")
-        put(p_rest, { text = rest .. " m" }); put(p_far, { text = far }); put(p_time, { text = at })
-        p_graph(leg, r.along)
+        src(leg_.icon, up and "eu" or "ed")
+        put(leg_.rest, { text = rest .. " m" }); put(leg_.far, { text = far }); put(leg_.time, { text = at })
+        leg_.graph(leg, r.along)
       end
     end
   end
@@ -255,8 +297,8 @@ draw[MAP] = function(now)
   draw_map(x or map.pts[1][1], y or map.pts[1][2], up, my)
   hide(marker, x == nil)
   put(marker, { y = my - 24 })
-  src(marker, (live and "m" or "g") .. dir16(heading - up))
-  if m_north then hide(m_north, not follow or covered); src(m_north, "z" .. up) end
+  map_side = up
+  arrow[MAP]()
   local action, action_in, change = trail.manoeuvre(r, map.turns)
   if r.off_route then
     change = nil
@@ -264,12 +306,15 @@ draw[MAP] = function(now)
   else
     src(m_turn_i, "n" .. action); put(m_turn_l, { text = trail.metres(action_in), text_color = live and WHITE or MUTED })
   end
-  local present = x and not covered and not r.off_route and PAINT[r.colour]
+  local present = x and not r.off_route and PAINT[r.colour]
   if NARROW then paint(m_next, change and (PAINT[change] or PAINT[r.colour] or "#FFFFFF") or present)
   else
-    put(m_turn, { w = change and TW + 58 or TW })
+    local right = TEXT_X + width(trail.metres(r.off_route and r.off or action_in), TS) + 12
+    put(m_turn, { w = change and right + k(48) + 10 or right + 2 })
+    put(m_next.box, { x = right })
     paint(m_next, change and (PAINT[change] or PAINT[r.colour] or "#FFFFFF"))
     paint(m_sign, present)
+    src(m_north, follow and "z" .. up or "zn"); put(m_north, { y = present and ROW + k(43) // 2 + 8 or ROW - k(40) // 2 })
   end
   hide(m_end, not change or PAINT[change] ~= nil)
   local street, arrow
@@ -285,34 +330,34 @@ draw[MAP] = function(now)
   elseif place then show_row("p" .. icon_of(place):sub(2), place.name or WHAT[place.kind], trail.metres(place.at - r.along))
   else show_row(nil, "Arrive", clock(now + eta(r.along, map.total)), true) end
 end
+arrow[MAP] = function() src(marker, (live and "m" or "g") .. dir16(heading - map_side)) end
 
 -- 2. Overview: the whole route in one picture and where you are. Too small to be of use on a narrow screen.
 if not NARROW then
   local O = screen.over
   image(pages[OVER], O.x, O.y, "over")
-  local me, words = image(pages[OVER], 0, 0, "o0"), text(pages[OVER], 60, H - 50, W - 120, 24, WHITE, MID)
+  local me, words = image(pages[OVER], 0, 0, "o0"), text(pages[OVER], 60, pick(400, 460), W - 120, TS, WHITE, MID)
   draw[OVER] = function()
     local ox, oy = 0, 0
     if pos then ox, oy = (pos[1] - map.over.left) / map.over.mpp, (map.over.top - pos[2]) / map.over.mpp end
     local out = pos == nil or ox < 4 or ox > O.w - 4 or oy < 4 or oy > O.h - 4
     hide(me, out)
     if not out then
-      src(me, (live and "o" or "q") .. dir16(heading))
+      arrow[OVER]()
       put(me, { x = math.floor(O.x + ox - 18), y = math.floor(O.y + oy - 18) })
     end
     put(words, { text = string.format("%.1f of %.1f km", r.along / 1000, map.total / 1000) })
   end
+  arrow[OVER] = function() src(me, (live and "o" or "q") .. dir16(heading)) end
 end
 
 -- 3. Next turn: a large arrow, then the new way and what follows it.
 do
   local p = pages[TURN]
   local S = NARROW and (H - 490) // 2 or 0
-  local mid = math.floor(H * 0.38)
-  local n_icon = image(p, NARROW and M - 64 or M - math.floor(W * 0.2) - 64, NARROW and 80 + S or mid - 84, "h14")
-  local BIG = NARROW and 50 or W < 400 and 48 or 54
-  local n_far = text(p, NARROW and 0 or M + 8, NARROW and 212 + S or mid - BIG, NARROW and W or M - 12, BIG, WHITE, NARROW and MID or LEFT)
-  local n_what = text(p, NARROW and 0 or M + 8, NARROW and 272 + S or mid + 11, NARROW and W or M - 12, 22, MUTED, NARROW and MID or LEFT)
+  local n_icon = image(p, NARROW and M - 64 or 53, NARROW and 80 + S or pick(94, 104), "h14")
+  local n_far = NARROW and text(p, 0, 212 + S, W, 50, WHITE, MID) or words(p, pick(203, 216), pick(110, 118), pick(170, 200), pick(48, 58))
+  local n_what = NARROW and text(p, 0, 272 + S, W, 22, MUTED, MID) or words(p, pick(203, 218), pick(169, 188), pick(170, 200), pick(22, 26), MUTED)
   local function follows(now, action, metres, change)
     local a = ahead.after(map, streets, r.along + metres, change)
     local colour = a and PAINT[a.colour]
@@ -343,14 +388,16 @@ do
       put(n_left, { text = trail.metres(r.left) .. " left" })
     end
   else
-    local y, TO_H, THEN_H = math.floor(H * 0.6), 64, 64
-    local card = box(p, 30, y, W - 60, TO_H + THEN_H, CARD, 24)
-    local n_to, n_then = box(card, 14, 6, W - 88, TO_H - 10, CARD), box(card, 14, TO_H + 4, W - 88, THEN_H - 10, CARD)
-    local n_line = box(card, 20, TO_H - 1, W - 100, 2, DARK)
-    local n_sign = sign(n_to, 4, 9, 48, 36)
-    local n_name, n_for = text(n_to, 6, 10, W - 100, 26), text(n_to, W - 194, 13, 100, 22, MUTED, RIGHT)
-    text(n_then, 6, 14, 60, 22, MUTED):set { text = "then" }
-    local n_arrow, n_next = image(n_then, 64, 13, "pn1"), text(n_then, 104, 12, W - 198, 24)
+    -- The same card as in hike.lua.
+    local x, y, CW = pick(20, 24), pick(258, 288), W - 2 * pick(20, 24)
+    local TO_H, THEN_H, NX = pick(80, 92), pick(62, 72), pick(64, 72)
+    local card = box(p, x, y, CW, TO_H + THEN_H, CARD, pick(24, 26))
+    local n_to, n_then = box(card, 14, 6, CW - 28, TO_H - 10, CARD), box(card, 14, TO_H + 2, CW - 28, THEN_H - 10, CARD)
+    local n_line = box(card, 20, TO_H - 1, CW - 40, 2, DARK)
+    local n_sign = sign(n_to, pick(6, 8), pick(17, 20), k(48), k(36))
+    local n_name, n_for = words(n_to, 6, 4, CW - 34, pick(26, 31)), words(n_to, 6, pick(38, 44), 200, pick(20, 23), MUTED)
+    words(n_then, 6, pick(12, 17), 70, pick(22, 25), MUTED):set { text = "then" }
+    local n_arrow, n_next = image(n_then, pick(64, 73), pick(13, 15), "pn1"), words(n_then, pick(104, 116), pick(11, 15), CW - pick(138, 150), TS)
     draw[TURN] = function(now)
       local action, metres, change = trail.manoeuvre(r, map.turns)
       local a, name, colour, after = follows(now, action, metres, change)
@@ -360,15 +407,15 @@ do
       hide(n_to, not name); hide(n_then, not after); hide(n_line, not (name and after)); hide(card, not (name or after))
       if name then
         paint(n_sign, colour)
-        local far, x = a and trail.metres(a.metres) or "", colour and 64 or 6
-        put(n_name, { x = x, text = cut(name, 26, W - 106 - x - width(far, 22)) })
-        put(n_for, { text = far })
+        local x, size = colour and NX + 6 or 6, pick(26, 31)
+        put(n_name, { x = x, y = (a and 4 or 17) + (letters and 0 or math.floor(size * 0.15 + 0.5)), text = cut(name, size, CW - 34 - x) })
+        put(n_for, { x = x, text = a and "for " .. trail.metres(a.metres) or "" })
       end
       put(card, { h = (name and TO_H or 0) + (after and THEN_H or 0) })
       if after then
-        put(n_then, { y = (name and TO_H or 0) + 4 })
+        put(n_then, { y = (name and TO_H or 0) + 2 })
         src(n_arrow, after.action == 14 and "ef2" or "pn" .. after.action)
-        put(n_next, { text = cut(after.next_street ~= after.street and after.next_street or after.next_colour and NAME[after.next_colour] or WORDS[after.action], 24, W - 200) })
+        put(n_next, { text = cut(after.next_street ~= after.street and after.next_street or after.next_colour and NAME[after.next_colour] or WORDS[after.action], TS, CW - pick(138, 150)) })
       end
     end
   end
@@ -398,30 +445,49 @@ end
 
 -- 5. Ahead: you are at the bottom, the next points are above.
 do
-  local p, ROWS = pages[AHEAD], 3
-  local x, bottom = NARROW and 40 or 66, H - (NARROW and 96 or 66)
-  local step = (bottom - TOP - 46) // 3
-  local rows, tx = {}, x + 34
-  local room = NARROW and W - tx - 10 or W - tx - 50
-  for i = 1, ROWS do rows[i] = { line = box(p, x - 5, bottom - i * step, 10, step, WHITE) } end
+  local p, ROWS = pages[AHEAD], NARROW and 3 or 4
+  local x, bottom = NARROW and 40 or pick(44, 52), NARROW and H - 96 or pick(392, 452)
+  local step, C = NARROW and (bottom - TOP - 46) // 3 or pick(77, 90), k(48)
+  local rows, tx = {}, NARROW and x + 34 or pick(80, 94)
+  local right = NARROW and W - 10 or pick(370, 408)
+  for i = 1, ROWS do rows[i] = { line = box(p, x - k(10) // 2, bottom - i * step, k(10), step, WHITE) } end
   for i = 1, ROWS do
     local y, w = bottom - i * step, rows[i]
-    w.back = box(p, x - 24, y - 24, 48, 48, DARK, 24)
-    w.icon, w.dot = image(w.back, 2, 2, "ef"), box(w.back, 12, 12, 24, 24, WHITE, 12)
-    w.far, w.what = text(p, tx, y - 24, 110, 27), text(p, tx, y + 8, room, 19, MUTED)
-    w.time = NARROW and text(p, tx, y + 31, 80, 19) or text(p, W - 140, y - 21, 100, 24, WHITE, RIGHT)
+    w.back = box(p, x - C // 2, y - C // 2, C, C, DARK, C // 2)
+    w.icon, w.dot = image(w.back, 2, 2, "ef"), box(w.back, C // 4, C // 4, C // 2, C // 2, WHITE, C // 4)
+    if NARROW then
+      w.far, w.what, w.time = text(p, tx, y - 24, 110, 27), text(p, tx, y + 8, right - tx, 19, MUTED), text(p, tx, y + 31, 60, 19)
+      w.sky, w.temp = image(p, tx + 51, y + 29, "yo"), text(p, tx + 78, y + 31, 42, 19, MUTED)
+    else
+      w.far, w.what = words(p, tx, y - pick(25, 31), 150, pick(27, 32)), words(p, tx, y + 6, right - tx, pick(19, 22), MUTED)
+      w.time, w.temp = words(p, right - 110, y - pick(23, 28), 110, pick(24, 28), WHITE, RIGHT), words(p, right - 90, y + 6, 90, pick(20, 23), MUTED, RIGHT)
+      w.sky = image(p, 0, y + pick(7, 6), "yo")
+    end
   end
-  local me, name = image(p, x - 24, bottom - 24, "m0"), text(p, tx, bottom - 13, room, 21)
+  local me, name = image(p, x - 24, bottom - 24, "m0"), NARROW and text(p, tx, bottom - 13, W - tx - 10, 21) or words(p, tx, bottom - pick(13, 15), 240, pick(21, 25))
+  local high = not NARROW and words(p, right - pick(120, 116), bottom - pick(12, 14), 100, pick(20, 23), MUTED, RIGHT)
   draw[AHEAD] = function(now)
     local list = ahead.list(map, points, r, ROWS)
-    local from = r.along
+    local from, times = r.along, {}
+    for i, q in ipairs(list) do times[i] = now + eta(r.along, q.at) end
+    local skies = weather.changes(forecast, times)
     local function colour_after(s)
       for _, c in ipairs(map.sections) do if s + 6 < c.to then return c.colour end end
       return map.sections[#map.sections].colour
     end
     for i = 1, ROWS do
       local w, q = rows[i], list[i]
-      for _, k in ipairs { "line", "back", "far", "what", "time" } do hide(w[k], not q) end
+      for _, part in ipairs { "line", "back", "far", "what", "time" } do hide(w[part], not q) end
+      local s, room = q and skies[i], right - tx
+      hide(w.temp, not s); hide(w.sky, not (s and s.kind))
+      if s then
+        local t = s.temp .. "°"
+        put(w.temp, { text = t })
+        if s.kind then
+          src(w.sky, "y" .. weather.picture(s.kind, not trip.day(times[i], map.lat0, map.lon0)))
+          if not NARROW then local left = right - width(t, pick(20, 23)) - k(26) - 5; put(w.sky, { x = left }); room = left - 8 - tx end
+        end
+      end
       if q then
         put(w.line, { bg_color = COLOUR[colour_after(from)] })
         from = q.at
@@ -430,12 +496,16 @@ do
         hide(w.dot, not dot); hide(w.icon, dot)
         if q.kind == "turn" then src(w.icon, "n" .. q.action) elseif icon_of(q) then src(w.icon, icon_of(q)) end
         put(w.far, { text = trail.metres(math.max(0, q.at - r.along)), text_color = live and WHITE or MUTED })
-        put(w.what, { text = cut(dot and NAME[q.colour] or q.kind == "top" and string.format("Top %d m", math.floor(q.h + 0.5)) or q.name or WHAT[q.kind], 19, room) })
-        put(w.time, { text = clock(now + eta(r.along, q.at)) })
+        put(w.what, { text = cut(dot and NAME[q.colour] or q.kind == "top" and string.format("Top %d m", math.floor(q.h + 0.5)) or q.name or WHAT[q.kind], NARROW and 19 or pick(19, 22), room) })
+        put(w.time, { text = clock(times[i]) })
       end
     end
     src(me, live and "m0" or "g0")
-    put(name, { text = NARROW and NAME[r.colour]:gsub(" trail", "") or NAME[r.colour], text_color = COLOUR[r.colour] })
+    if NARROW then put(name, { text = NAME[r.colour]:gsub(" trail", ""), text_color = COLOUR[r.colour] }); return end
+    -- What is wrong stands here instead of the trail, so that it covers nothing.
+    put(name, { text = note or NAME[r.colour], text_color = note and AMBER or COLOUR[r.colour] })
+    local h = trail.height(map, r.along)
+    put(high, { text = h and h.now .. " m" or "" })
   end
 end
 
@@ -443,29 +513,45 @@ end
 local since, since_along, first_seen, battery
 do
   local p = pages[TRIP]
-  local x = NARROW and 12 or 28
-  local w, y = W - 2 * x, TOP + 8
-  box(p, x, y, w, 128, CARD, 24)
-  local t_in, t_at, t_left
+  local x, y, h = NARROW and 12 or pick(20, 24), NARROW and TOP + 6 or 60, NARROW and 152 or pick(158, 180)
+  box(p, x, y, W - 2 * x, h, CARD, pick(24, 26))
+  local t_in, t_at, t_words, t_sky, t_temp
+  local BX, BW, BY, BH = NARROW and 30 or pick(42, 46), NARROW and W - 60 or pick(306, 340), NARROW and TOP + 106 or pick(162, 176), NARROW and 12 or pick(12, 14)
   if NARROW then
-    t_in, t_at = text(p, x, y + 11, w, 20, MUTED, MID), text(p, x, y + 35, w, 46, WHITE, MID)
+    t_in, t_at = text(p, x, y + 13, W - 2 * x, 20, MUTED), text(p, x, y + 41, W - 2 * x, 46, WHITE, MID)
+    t_sky, t_temp = image(p, M, y + 10, "yo"), text(p, M, y + 13, 50, 20)
+    t_words = text(p, x + 2, y + 122, W - 2 * x - 4, 17, WHITE, MID)
   else
-    t_in, t_at = text(p, x + 20, y + 11, w - 40, 22, MUTED), text(p, x + 20, y + 37, 150, 48)
-    t_left = text(p, W - 178, y + 56, 130, 28, WHITE, RIGHT)
+    t_in, t_at = words(p, BX, pick(68, 69), pick(240, 260), pick(24, 27)), words(p, BX - 1, pick(90, 95), 190, pick(48, 60))
+    t_sky, t_temp = image(p, BX + BW - k(36), pick(68, 72), "xo"), words(p, BX + BW - 110, pick(105, 109), 110, pick(38, 43), WHITE, RIGHT)
+    t_words = words(p, BX, pick(182, 199), BW, pick(24, 25))
   end
-  local BAR_X, BAR_W, BY = x + 18, w - 36, y + 102
-  box(p, BAR_X, BY, BAR_W, 8, DARK, 4)
-  local t_day, t_done, t_now = box(p, BAR_X, BY, 10, 8, theme.day, 4), box(p, BAR_X, BY, 6, 8, MUTED, 4), box(p, BAR_X, BY - 5, 6, 18, WHITE, 3)
-  y = y + 128
-  local cells = {}
-  local function cell(i, icon, what)
-    local cx, cy, size
-    if NARROW then cx, cy, size = 62, y + 42 + math.floor((i - 1) * (H - 70 - y - 42) / 2.35), 28
-    else cx, cy, size = 70 + (i - 1) % 2 * (M - 14), y + (H - y - 170) // 2 + 48 + (i - 1) // 2 * 84, 29 end
-    image(p, cx - 31, cy - 20, icon)
-    local c = { x = cx, size = size, v = text(p, cx, cy - size, 110, size), u = text(p, cx, cy - 18, 60, 19, UNIT), l = text(p, cx, cy + 7, 120, 19, MUTED) }
+  -- The line: daylight on dark, the part behind you, rain on the lower half, and where you are now.
+  box(p, BX, BY, BW, BH, NIGHT, 5)
+  local t_day, t_rain = {}, {}
+  for i = 1, 2 do t_day[i] = box(p, BX, BY, 10, BH, theme.day, 5) end
+  local t_done = box(p, BX, BY, 6, BH, MUTED, 5)
+  for i = 1, 3 do t_rain[i] = box(p, BX, BY + BH // 2, 10, BH // 2, RAIN, 3) end
+  local t_now = box(p, BX, BY - 4, 6, BH + 8, WHITE, 3)
+  local function spells(boxes, list)
+    for i, b in ipairs(boxes) do
+      hide(b, not list[i])
+      if list[i] then put(b, { x = BX + list[i][1], w = list[i][2] }) end
+    end
+  end
+  local cells, hills = {}, map.heights and #map.heights >= 2
+  local function cell(icon, iw, ih, what)
+    local i = #cells
+    local cx, cy, size, small
+    if NARROW then cx, cy, size, small = 62, TOP + 202 + math.floor(i * (H - 334) / 2.35), 28, 19
+    else cx, cy, size, small = pick(64, 78) + i % 2 * pick(171, 184), (hills and pick(258, 278) or pick(270, 292)) + i // 2 * (hills and pick(65, 76) or pick(80, 88)), pick(28, 34), pick(20, 22) end
+    local put_in = NARROW and text or words
+    image(p, cx - pick(17, 20) - iw // 2, cy - pick(12, 9) - ih // 2, icon)
+    if not NARROW then cx = cx + pick(4, 0) end
+    local up, down = NARROW and size or pick(32, 32), NARROW and 7 or pick(4, 6)
+    local c = { x = cx, size = size, v = put_in(p, cx, cy - up, 120, size), u = put_in(p, cx, cy - (NARROW and 20 or pick(25, 20)), 62, small, UNIT), l = put_in(p, cx, cy + down, pick(130, 146), small, MUTED) }
     put(c.l, { text = what })
-    cells[i] = c
+    cells[#cells + 1] = c
     return c
   end
   local function show(c, value, colour)
@@ -474,30 +560,67 @@ do
     hide(c.u, not unit)
     if unit then put(c.u, { text = unit, x = c.x + width(number, c.size) + 6 }) end
   end
-  local c_done = cell(1, "iw", "of " .. trail.metres(map.total))
-  local hills = map.heights and #map.heights >= 2
-  local c_up = hills and cell(2, "eu", "climb left")
-  local c_battery = cell(hills and 3 or 2, "ib", "battery")
-  local c_speed = (not NARROW or not hills) and cell(hills and 4 or 3, "iv", "average")
+  local c_done = cell("iw", k(20), k(22), "walked")
+  local c_speed = not NARROW and cell("iv", k(22), k(22), "average")
+  local c_up = hills and cell("eu", k(22), k(22), "climb left")
+  local c_down = hills and not NARROW and cell("ed", k(22), k(22), "descent left")
+  local c_high = hills and not NARROW and cell("im", k(22), k(22), "height")
+  local c_battery = cell("ib", k(22), k(22), "battery")
+  if NARROW and not hills then c_speed = cell("iv", 22, 22, "average") end
   draw[TRIP] = function(now)
     local rest = eta(r.along, map.total)
-    local arrive, sunset = now + rest, trip.sunset(now, map.lat0, map.lon0)
+    local arrive, from = now + rest, first_seen or now
+    local light, short, warning, to = trip.arrival(now, arrive, map.lat0, map.lon0)
+    local wet = weather.wet(forecast, now, arrive)
     put(t_at, { text = clock(arrive) })
     put(t_in, { text = NARROW and "Arrive" or "Arrive in " .. trip.span(rest) })
-    if t_left then put(t_left, { text = trail.metres(r.left) }) end
-    -- Where the light ends, where you are now; the end of the bar is the arrival or the sunset, whichever is later.
-    local from = first_seen or now
-    local to = math.max(arrive, sunset or arrive)
-    local function at(t) return math.floor(math.max(0, math.min(1, (t - from) / math.max(1, to - from))) * BAR_W) end
-    put(t_day, { w = math.max(8, at(sunset or to)) }); put(t_done, { w = math.max(8, at(now)) }); put(t_now, { x = BAR_X + math.min(BAR_W - 6, at(now)) })
-    put(t_at, { text_color = sunset and arrive > sunset and AMBER or WHITE })
-    show(c_done, trail.metres(r.along))
+    -- Rain is told only while the light is no problem.
+    local rain = not warning and weather.words(forecast, wet, now, arrive)
+    put(t_words, { text = rain or NARROW and short or light, text_color = warning and AMBER or WHITE })
+    spells(t_day, trip.places(trip.light(from, to, map.lat0, map.lon0), from, to, BW, 2))
+    spells(t_rain, trip.places(wet, from, to, BW, 3))
+    local at = math.floor(math.max(0, math.min(1, (now - from) / math.max(1, to - from))) * BW)
+    hide(t_done, at < 6); put(t_done, { w = math.max(6, at) }); put(t_now, { x = BX + math.min(BW - 6, at) })
+    local temp, kind = weather.now(forecast, {}, now)
+    hide(t_temp, not temp); hide(t_sky, not (temp and kind))
+    if temp then put(t_temp, { text = temp .. "°" }) end
+    if temp and kind then src(t_sky, (NARROW and "y" or "x") .. weather.picture(kind, not trip.day(now, map.lat0, map.lon0))) end
+    if NARROW then
+      -- The word, the picture and the temperature stand in the middle together.
+      local a, b = width("Arrive", 20), temp and width(temp .. "°", 20) or 0
+      local left = M - (a + (temp and kind and 34 or temp and 8 or 0) + b) // 2
+      put(t_in, { x = left }); put(t_sky, { x = left + a + 5 }); put(t_temp, { x = left + a + (kind and 34 or 8) })
+    end
+    local time, far = since and now - since or 0, since and r.along - since_along or 0
+    show(c_done, trail.metres(math.max(0, far))); put(c_done.l, { text = time >= 60 and "in " .. trip.span(time) or "walked" })
+    if c_speed then show(c_speed, time >= 60 and far >= 50 and string.format("%.1f km/h", far / time * 3.6) or "--") end
     local h = trail.height(map, r.along)
     if h and c_up then show(c_up, h.up .. " m") end
+    if h and c_down then show(c_down, h.down .. " m"); show(c_high, h.now .. " m") end
     show(c_battery, battery and string.format("%d %%", math.floor(battery + 0.5)) or "--", battery and battery <= 20 and AMBER or WHITE)
-    if c_speed then
-      local time, way = since and now - since or 0, since and r.along - since_along or 0
-      show(c_speed, time >= 60 and way >= 50 and string.format("%.1f km/h", way / time * 3.6) or "--")
+  end
+end
+
+-- 7. Settings: large buttons, because a finger in the cold is not exact. They are not inside the page: their tap must not also change the screen.
+local buttons, hint = {}, nil
+if not NARROW then
+  -- Always three. One without a choice is pale: the map with only one map, the GPS where only the phone has one.
+  local x, w, first, tall, step = pick(20, 24), pick(350, 384), pick(60, 62), pick(102, 122), pick(112, 132)
+  hint = words(pages[SET], 0, pick(402, 460), W, pick(20, 23), MUTED, MID)
+  put(hint, { text = "Tap here for the map" })
+  for i, b in ipairs { { "map", "Map", set.both }, { "gps", "GPS", own }, { "vibration", "Vibration", true } } do
+    local on = b[3] and true or false
+    local o = box(root, x, first + (i - 1) * step, w, tall, on and CARD or PALE, pick(26, 28))
+    local m = tall // 2
+    put(words(o, pick(88, 96), m - pick(36, 38), 220, pick(20, 24), on and MUTED or FAINT), { text = b[2] })
+    buttons[i] = { key = b[1], on = on, box = o, icon = image(o, pick(24, 26), m - k(44) // 2, "sa"), value = words(o, pick(88, 96), m - 7, 258, pick(28, 32), on and WHITE or FAINT) }
+  end
+  draw[SET] = function()
+    for _, b in ipairs(buttons) do
+      local look = b.on and "s" or "d"
+      if b.key == "map" then src(b.icon, look .. (follow and "a" or "n")); put(b.value, { text = follow and "Follows route" or "North up" })
+      elseif b.key == "gps" then src(b.icon, set.gps == "phone" and look .. "p" or "sg"); put(b.value, { text = set.gps == "screen" and "Screen on" or set.gps == "phone" and "From phone" or "Always on" })
+      else src(b.icon, set.vibration and "sv" or "so"); put(b.value, { text = set.vibration and "On" or "Off" }) end
     end
   end
 end
@@ -508,17 +631,30 @@ text(alarm, 0, 14, W, 26, AMBER, MID):set { text = "Off route" }
 local alarm_i, alarm_l = image(alarm, M - 80, 62, "k0"), text(alarm, 0, 232, W, 48, WHITE, MID)
 text(alarm, 0, 292, W, 20, MUTED, MID):set { text = "back to the trail" }
 
--- What is wrong, over the upper part of any page.
-local CW, CX = W - (NARROW and 24 or 80), NARROW and 12 or 40
-local cap = box(root, CX, TOP + 12, CW, 96, CARD, 22)
-local cap_t, cap_s = text(cap, 4, 14, CW - 8, NARROW and 22 or 26, AMBER, MID), text(cap, 4, 51, CW - 8, NARROW and 18 or 22, WHITE, MID)
+-- What is wrong, in one line near the bottom of the page. It is only as wide as its text.
+local CW, CS = W - (NARROW and 16 or 80), NARROW and 18 or pick(20, 22)
+local cap = box(root, 0, 0, CW, 28, BG, 14)
+local cap_l = text(cap, 0, 1, CW, CS, AMBER, MID)
+local function say(line, y, colour)
+  hide(cap, not line)
+  if not line then return end
+  line = cut(line, CS, CW - 12)
+  local w = math.min(CW, width(line, CS) + (NARROW and 12 or 24))
+  put(cap, { x = (W - w) // 2, y = y, w = w })
+  put(cap_l, { x = (w - CW) // 2, text = line, text_color = colour or AMBER })
+end
 
 -- Shared top line.
 local head = box(root, 0, 0, W, TOP)
-local HX, HY = NARROW and M - 50 or M - 95, NARROW and 29 or 17
-local head_i, head_t = image(head, HX, HY + 3, "cs"), text(head, HX + 30, HY, 84, 24)
-local head_l
-if not NARROW then image(head, M + 25, HY + 4, "if"); head_l = text(head, M + 49, HY, 100, 24) end
+local HS = pick(28, 31)
+local top = {}
+if NARROW then top.i, top.t = image(head, M - 50, 32, "cs"), text(head, M - 20, 29, 84, 24)
+else
+  local mid = 33
+  top.i, top.t = image(head, L, mid - k(22) // 2, "cs"), words(head, L + k(22) + pick(5, 4), middle(mid, HS), 100, HS)
+  top.f, top.l = image(head, M + 60, mid - k(20) // 2, "if"), words(head, R - 120, middle(mid, HS), 120, HS, WHITE, RIGHT)
+  top.b = words(head, M - 45, middle(mid, pick(20, 22)), 90, pick(20, 22), MUTED, MID)
+end
 
 local dm_ok, dataman = pcall(require, "dataman")
 if dm_ok and type(dataman) == "table" then
@@ -534,17 +670,24 @@ end
 
 -- The compass of the device is better than the one of the phone, which may lie in a backpack. Not every device lets a watchface read it:
 -- then the arrow shows where you walked last.
-local compass, refused, turned
-local function read_compass()
-  if refused then return end
-  compass = compass or io.open("/dev/uorb/sensor_compass0", "rb")
-  if not compass then refused = true; return end
+local compass, tried, turned, turned_at
+-- On a Redmi Watch 4 its own Compass app must have been open once, so this tries again now and then.
+local function read_compass(now)
+  if turned and math.abs(now - turned_at) > 5 then turned = nil end
+  if not compass then
+    if tried and math.abs(now - tried) < 10 then return end
+    tried, compass = now, io.open("/dev/uorb/sensor_compass0", "rb")
+    if not compass then return end
+  end
   local data = compass:read("*a")
   if not data or #data < 20 then return end
-  local a = string.unpack("<f", data, 13)
-  if a == a and a >= 0 and a <= 360 then turned = a end
+  local a = string.unpack("<f", data:sub(-24), 13) -- several records can come at once, the newest is the last
+  if a ~= a or a < 0 or a > 360 then return end
+  -- A hand is never quite still: small changes would draw the arrow again and again.
+  if not turned or math.abs((a - turned + 180) % 360 - 180) >= 4 then turned = a end
+  turned_at = now
 end
-local function close_compass() if compass then pcall(compass.close, compass) end; compass = nil end
+local function close_compass() if compass then pcall(compass.close, compass) end; compass, tried, turned = nil, nil, nil end
 local came -- the place from which the direction of walking is measured
 local function walked_to(x, y)
   if not came then came = { x, y }; return end
@@ -552,9 +695,10 @@ local function walked_to(x, y)
   if dx * dx + dy * dy >= 100 then course = math.deg(math.atan(dx, dy)); came = { x, y } end
 end
 
-local FAR_M = 2000
+local FAR_M, STALE_S = 2000, 5
 local plan = trail.new(map):locate(map.pts[1][1], map.pts[1][2]) -- what is shown before the first place, and far from the route
-local route, located, warn = trail.new(map), nil, buzz.new()
+local route, located, warn, settling = trail.new(map), nil, buzz.new(), buzz.settling()
+local by_phone = not gps -- who told the last place
 local fixed_at, searching = nil, os.time()
 local design = MAP
 local function way(along)
@@ -563,11 +707,19 @@ local function way(along)
   return math.deg(math.atan(b[1] - a[1], b[2] - a[2]))
 end
 
-local function show()
-  local now = os.time()
+-- Asks for the place, finds it on the route and vibrates. Draws nothing, so it also works in the dark. Returns the place when there is a new one.
+local function follow_route(now)
   local x, y, age = phone:next(now)
+  if gps then
+    local lat, lon = gps:next(now)
+    if lat then x, y = trail.to_xy(map, lat, lon); age, by_phone = 0, false
+    elseif x and (by_phone or not live) then by_phone = true -- the phone helps out while the own GPS finds nothing
+    else x, y = nil, nil end
+    if not lat then settling:next(now) end
+  end
   if x then
     local near = age and age <= phone.SILENT_S
+    if not by_phone then near = settling:next(now, x, y) end
     pos, fixed_at = { x, y }, now - (age or phone.SILENT_S + 1)
     walked_to(x, y)
     located = route:locate(x, y, nil, turned)
@@ -580,44 +732,68 @@ local function show()
       if near then
         local action, distance, change = trail.manoeuvre(located, map.turns)
         local kind = warn:next(located, action, distance, change)
-        if kind and setup.vibration ~= false then buzz.play(kind) end
+        if kind and set.vibration then buzz_now(kind) end
       end
     end
   end
-  pcall(read_compass)
+  return x, y
+end
+
+local function show()
+  local now = os.time()
+  follow_route(now)
+  pcall(read_compass, now)
   r = located or plan
-  live = not phone.ended and fixed_at ~= nil and math.abs(now - fixed_at) <= phone.SILENT_S -- the clock can be set back
-  local seen, title, line = pos, nil, nil
-  if phone.ended then title, line = "Phone GPS off", "start a hike"
-  elseif not pos then title, line = "Waiting", "for the phone"
-  elseif not live and now - searching > 2 then title, line = "Phone lost", "place " .. trip.span(math.max(60, now - fixed_at)) .. " old" end
-  if not title then
+  live = not (by_phone and phone.ended) and fixed_at ~= nil and math.abs(now - fixed_at) <= (by_phone and phone.SILENT_S or STALE_S) -- the clock can be set back
+  if gps and not live then by_phone = false end
+  local seen, line, colour = pos, nil, nil
+  if gps then
+    local wait = now - searching
+    if wait < 0 then searching, wait = now, 0 end
+    if not live and (not pos or wait > 2) then line = "GPS search " .. wait .. " s" end
+  elseif phone.ended then line = "Phone GPS is off"
+  elseif not (pos and fixed_at) then line = "Waiting for phone"
+  elseif not live and now - searching > 2 then line = "Phone lost, " .. trip.span(math.max(60, now - fixed_at)) end
+  if not line then
     local who, far = phone.friends:news(now, pos)
-    if who then title, line = who, far and trail.metres(far) .. " away" or "" end
+    if who then line, colour = who .. (far and ", " .. trail.metres(far) or ""), letters and MUTED end
   end
   if r.off > FAR_M then
-    title, line = title or "Route is far", line or trail.metres(r.off) .. " away"
+    local far = trail.metres(r.off)
+    line = line or (NARROW and far .. " to route" or "Route is " .. far .. " away")
     r, pos = plan, nil
   end
-  heading, covered = turned or course or way(r.along), title ~= nil
+  heading = turned or course or way(r.along)
   if live then searching = now end
-  src(head_i, seen == nil and "cs" or live and "cg" or "cy")
-  put(head_t, { text = clock(now) })
-  if head_l then put(head_l, { text = trail.metres(r.left) }) end
+  if by_phone then src(top.i, seen == nil and "cs" or live and "cg" or "cy") else src(top.i, seen == nil and "is" or live and "ig" or "iy") end
+  put(top.t, { text = clock(now) })
+  if top.l then
+    local left = trail.metres(r.left)
+    put(top.l, { text = left })
+    local flag, hour = R - width(left, HS) - pick(27, 28), L + k(22) + 5 + width("00:00", HS)
+    put(top.f, { x = flag })
+    put(top.b, { x = (hour + flag) // 2 - 45, text = battery and string.format("%d %%", math.floor(battery + 0.5)) or "", text_color = battery and battery <= 20 and AMBER or MUTED })
+  end
   for i = 1, #pages do hide(pages[i], i ~= design) end
   local lost = r.off_route and (design == TURN or design == CLIMB or design == AHEAD)
   hide(alarm, not lost)
   hide(m_bar, design ~= MAP)
   if panel then hide(panel, design ~= MAP or not panel_on) end
-  if lost then src(alarm_i, "k" .. dir16((r.back - heading) % 360)); put(alarm_l, { text = trail.metres(r.off) }) end
+  if corner then hide(corner, design ~= MAP) end
+  note = design == AHEAD and not NARROW and line or nil
+  for _, b in ipairs(buttons) do hide(b.box, design ~= SET) end
+  arrow.lost = lost and function() src(alarm_i, "k" .. dir16((r.back - heading) % 360)) end or nil
+  if lost then arrow.lost(); put(alarm_l, { text = trail.metres(r.off) }) end
   if draw[design] then draw[design](now) end
   pos = seen
-  hide(cap, not title or design == TRIP)
-  if title then put(cap_t, { text = title }); put(cap_s, { text = line }) end
+  if hint then hide(hint, line ~= nil) end
+  -- On a wide screen the pages with a card end just above it.
+  local low = NARROW and 84 or (design == TRIP or design == TURN) and 34 or 52
+  say(not (NARROW and design == TRIP) and not (note and not lost) and line or nil, design ~= MAP and H - low or (panel_on and BAR_Y - 114 or BAR_Y) - 34, colour)
 end
 local function safe_show()
   local ok, err = pcall(show)
-  if not ok then pcall(function() hide(cap, false); put(cap_t, { text = "Error" }); put(cap_s, { text = tostring(err):sub(-18) }) end) end
+  if not ok then pcall(say, "Error " .. tostring(err):sub(-14), BAR_Y - 34) end
 end
 
 local function on_tap(targets, action)
@@ -625,6 +801,11 @@ local function on_tap(targets, action)
     o:add_flag(lvgl.FLAG.CLICKABLE)
     o:onevent(lvgl.EVENT.SHORT_CLICKED, function() action(); safe_show() end)
   end
+end
+local function turn_map()
+  follow, facing = not follow, nil
+  set.map = follow and "route" or "north"
+  settings.save(set)
 end
 -- The map is always there; the app can leave out the others.
 local order, here = { MAP }, 1
@@ -634,13 +815,88 @@ if wanted.turn ~= false then order[#order + 1] = TURN end
 if NARROW and HILLS then order[#order + 1] = CLIMB end
 if wanted.ahead ~= false then order[#order + 1] = AHEAD end
 if wanted.trip ~= false then order[#order + 1] = TRIP end
-local all = { pages[1], pages[2], pages[3], pages[4], pages[5], pages[6], alarm, head, cap }
+if not NARROW and wanted.settings ~= false then order[#order + 1] = SET end
+local all = { pages[1], pages[2], pages[3], pages[4], pages[5], pages[6], pages[7], alarm, head, cap }
 if NARROW then all[#all + 1] = m_bar else on_tap({ m_bar, panel }, function() panel_on = not panel_on end) end
+if corner then on_tap({ corner }, function() turn_map() end) end
 on_tap(all, function() here = here % #order + 1; design = order[here] end)
+for _, b in ipairs(buttons) do
+  on_tap({ b.box }, function()
+    if not b.on then return end
+    if b.key == "map" then turn_map(); return
+    elseif b.key == "vibration" then
+      set.vibration = not set.vibration
+      if set.vibration then buzz_now(buzz.TURN) end
+    else
+      set.gps = set.gps == "always" and "screen" or set.gps == "screen" and "phone" or "always"
+      if set.gps ~= "screen" then -- the place comes from somewhere else now
+        if gps then gps:close() end
+        gps = set.gps == "always" and own or nil
+        by_phone, fixed_at, searching = not gps, nil, os.time()
+        settling:reset(); phone:again(os.time())
+      end
+    end
+    settings.save(set)
+  end)
+end
 
 local face = {}
+-- While the screen is dark. The compass is closed, nothing is drawn; the messages of the magnetic sensor let the route be followed.
+local sub, dark, looked, ticked
+local function let_go()
+  if sub then pcall(function() sub:unsubscribe() end) end
+  sub = nil
+end
+local function sleep(now)
+  if dark then return end
+  dark, looked = night and night.new(now) or true, now
+  close_compass()
+  if gps and set.gps == "screen" then gps:close() end
+  if not gps or set.gps == "screen" then let_go() end
+end
+local function message()
+  local now = os.time()
+  if not dark and ticked and now - ticked >= night.AFTER_S then sleep(now) end
+  if not dark or not sub or now >= looked and now - looked < night.EVERY_S then return end
+  looked = now
+  local good, x, y = pcall(follow_route, now)
+  live = fixed_at ~= nil and math.abs(now - fixed_at) <= STALE_S + night.EVERY_S
+  if dark:enough(now, good and x, y, warn.finished or located and located.off > FAR_M, set.vibration) then
+    gps:close()
+    let_go()
+  end
+end
+local function listen()
+  if not own or sub then return end
+  pcall(function() sub = require("topic").subscribe("sensor_mag", 0, function() pcall(message) end) end)
+end
+local function wake(now)
+  dark = nil
+  phone:wake(now)
+  searching = now
+  if gps then
+    gps:wake(now)
+    if not gps.file then settling:reset() end
+  end
+  listen()
+end
+
 phone:wake(os.time())
-local timer = lvgl.Timer { period = 1000, cb = function()
+listen()
+local drawn
+local timer = lvgl.Timer { period = own and 200 or 1000, cb = function()
+  local now = os.time()
+  if dark or own and ticked and math.abs(now - ticked) >= night.AFTER_S then wake(now) end
+  ticked = now
+  -- Between two seconds only the arrow turns.
+  if own and now == drawn then
+    local turn = arrow.lost or arrow[design]
+    if turn and compass then
+      pcall(function() read_compass(now); if turned and heading ~= turned then heading = turned; turn() end end)
+    end
+    return
+  end
+  drawn = now
   safe_show()
   -- main.lua wants to know when the watchface has run for some seconds.
   local after = face.after
@@ -650,6 +906,14 @@ local timer = lvgl.Timer { period = 1000, cb = function()
   end
 end }
 safe_show()
-function face.pause() timer:pause(); close_compass() end
-function face.resume() phone:wake(os.time()); searching = os.time(); safe_show(); timer:resume() end
+-- A Redmi Watch 4 does not always call these two.
+function face.pause()
+  timer:pause()
+  sleep(os.time())
+end
+function face.resume()
+  wake(os.time())
+  safe_show()
+  timer:resume()
+end
 return face

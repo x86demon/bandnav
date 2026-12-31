@@ -17,6 +17,7 @@ local W, H = 336, 480
 local theme = require("theme")
 local SP = theme.path or "" -- set by main.lua
 local BG, WHITE, MUTED, AMBER, DARK = theme.bg, theme.text, theme.muted, theme.alert, theme.soft
+local EDGE_L, EDGE_R, TURN_ROW = 28, 308, 70 -- the top line and the row of the turn begin and end here; the middle of that row
 local CARD, UNIT = theme.card or DARK, theme.unit or MUTED
 local COLOUR = theme.trail
 local NAME = { red = "Red trail", blue = "Blue trail", green = "Green trail", yellow = "Yellow trail", black = "Black trail", none = "No marks" }
@@ -99,9 +100,10 @@ local MX, MY, MY_AHEAD = W / 2, 236, 290 -- where you are; lower on the map that
 local signs = {}
 for i = 1, math.min(8, #marks) do signs[i] = image(view, 0, 0, "bh"); hide(signs[i], true) end
 local marker = image(view, MX - 24, MY - 24, "m0")
-local m_north = image(pages[1], 276, 108, "z0")
-local m_turn = box(pages[1], 12, 44, 144, 52, BG, 26)
-local m_turn_i, m_turn_l = image(m_turn, 8, 4, "n14"), text(m_turn, 58, 11, 82, 24)
+-- The compass, or N with north up. The sign of the trail pushes it down.
+local m_north = image(pages[1], EDGE_R - 49, 0, "z0")
+local m_turn = box(pages[1], EDGE_L - 14, TURN_ROW - 28, 144, 56, BG, 24)
+local m_turn_i, m_turn_l = image(m_turn, 10, 3, "n14"), text(m_turn, 62, 14, 100, 24)
 -- The sign of the trail to follow, as painted on trees. Hidden without marks, off the route and before the first position.
 local PAINT = { red = "#E3000F", blue = "#0064D2", green = "#009640", yellow = "#FFD500", black = "#000000" }
 -- Black gets a thin white line at the sides, otherwise it merges with the black map, and a taller stripe.
@@ -110,12 +112,12 @@ local function stripe(obj, colour, w, h)
   local side, tall = black and 2 or 0, h // 3 + (black and 4 or 0)
   put(obj, { x = 2 + side, y = 2 + (h - tall) // 2, w = w - 2 * side, h = tall, bg_color = colour })
 end
-local m_sign = box(pages[1], 264, 48, 58, 43, "#000000", 4)
+local m_sign = box(pages[1], EDGE_R - 58, TURN_ROW - 21, 58, 43, "#000000", 4)
 box(m_sign, 2, 2, 54, 39, "#FFFFFF", 2)
 local m_paint = box(m_sign, 2, 15, 54, 13, "#FFFFFF")
 -- Beside the turn arrow: the sign to look for after the next manoeuvre, only when the trail changes there.
 -- When the marks end, it is the sign of the present trail, crossed out.
-local m_next = box(m_turn, 150, 8, 48, 36, "#000000", 4)
+local m_next = box(m_turn, 150, 10, 48, 36, "#000000", 4)
 box(m_next, 2, 2, 44, 32, "#FFFFFF", 2)
 local m_next_paint = box(m_next, 2, 13, 44, 11, "#FFFFFF")
 local m_next_none = image(m_next, 0, 0, "end")
@@ -179,7 +181,7 @@ local function draw_signs(left, top, up)
     if n == #signs then break end
     local px, py = pixels(m[1], m[2], up)
     local x, y = math.floor(px - left + 0.5), math.floor(py - top + 0.5)
-    if x >= 24 and x <= W - 24 and y >= 120 and y <= 406 and not (set.map == "route" and x > 250 and y < 174) then
+    if x >= 24 and x <= W - 24 and y >= 120 and y <= 406 and not (x > 225 and y < 166) then
       n = n + 1
       put(signs[n], { src = SP .. "b" .. m[3] .. ".png", x = x - 25, y = y - 25 })
       hide(signs[n], false)
@@ -255,17 +257,51 @@ end
 local a_me = image(pages[3], 38, 396, "m0")
 local a_name, a_height = text(pages[3], 102, 404, 140, 24), text(pages[3], 226, 404, 84, 24, MUTED, RIGHT)
 
--- 4. Trip: arrival against daylight, then the numbers of the day.
-box(pages[4], 18, 44, 300, 184, CARD, 22)
-local t_in = text(pages[4], 40, 52, 222, 24)
-local t_arrive = text(pages[4], 40, 78, 156, 52)
-local t_temp, t_sky = text(pages[4], 196, 92, 102, 40, WHITE, RIGHT), image(pages[4], 262, 60, "xo")
-local DAY_X, DAY_W, DAY_Y = 40, 256, 176
-box(pages[4], DAY_X, DAY_Y, DAY_W, 8, DARK, 4)
-local t_day, t_done = box(pages[4], DAY_X, DAY_Y, 10, 8, theme.day, 4), box(pages[4], DAY_X, DAY_Y, 6, 8, MUTED, 4)
-local t_now = box(pages[4], DAY_X, DAY_Y - 5, 6, 18, WHITE, 3)
-local t_flag = image(pages[4], DAY_X, DAY_Y - 34, "ef2")
-local t_light = text(pages[4], 40, 192, 256, 22)
+-- 4. Trip: arrival against daylight and rain, then the numbers of the day.
+local draw_arrival
+do
+  local p = pages[4]
+  box(p, 18, 44, 300, 184, CARD, 22)
+  local t_in = text(p, 40, 52, 222, 24)
+  local t_arrive = text(p, 40, 78, 156, 52)
+  local t_temp, t_sky = text(p, 196, 92, 102, 40, WHITE, RIGHT), image(p, 262, 60, "xo")
+  -- The line: daylight on dark, the part behind you, rain on the lower half, and where you are now.
+  local X, LONG, Y, TALL = 40, 256, 174, 12
+  box(p, X, Y, LONG, TALL, theme.gentle, 5)
+  local t_day, t_rain = {}, {}
+  for i = 1, 2 do t_day[i] = box(p, X, Y, 10, TALL, theme.day, 5) end
+  local t_done = box(p, X, Y, 6, TALL, MUTED, 5)
+  for i = 1, 3 do t_rain[i] = box(p, X, Y + TALL // 2, 10, TALL // 2, COLOUR.blue, 3) end
+  local t_now = box(p, X, Y - 4, 6, TALL + 8, WHITE, 3)
+  local t_flag = image(p, X, Y - 32, "ef2")
+  local t_light = text(p, 40, 192, 256, 22)
+  local function spells(boxes, list)
+    for i, b in ipairs(boxes) do
+      hide(b, not list[i])
+      if list[i] then put(b, { x = X + list[i][1], w = list[i][2] }) end
+    end
+  end
+  draw_arrival = function(now, r, first, raw)
+    local left = eta(r.along, map.total)
+    local arrive, from = now + left, first or now
+    local light, _, warning, to = trip.arrival(now, arrive, map.lat0, map.lon0)
+    local wet = weather.wet(forecast, now, arrive)
+    to = math.max(to, arrive) + 1800
+    local function at(t) return math.floor(math.max(0, math.min(1, (t - from) / math.max(1, to - from))) * LONG) end
+    put(t_arrive, { text = os.date("%H:%M", arrive) })
+    put(t_in, { text = "Arrive in " .. trip.span(left) })
+    -- Rain is told only while the light is no problem.
+    put(t_light, { text = not warning and weather.words(forecast, wet, now, arrive) or light, text_color = warning and AMBER or WHITE })
+    spells(t_day, trip.places(trip.light(from, to, map.lat0, map.lon0), from, to, LONG, 2))
+    spells(t_rain, trip.places(wet, from, to, LONG, 3))
+    hide(t_done, at(now) < 6)
+    put(t_done, { w = math.max(6, at(now)) }); put(t_now, { x = X + math.min(LONG - 6, at(now)) }); put(t_flag, { x = X + at(arrive) - 12 })
+    local temp, kind = weather.now(forecast, raw, now)
+    hide(t_temp, not temp); hide(t_sky, not (temp and kind))
+    if temp then put(t_temp, { text = temp .. "°" }) end
+    if temp and kind then src(t_sky, "x" .. weather.picture(kind, not trip.day(now, map.lat0, map.lon0))) end
+  end
+end
 -- The rows begin at the same place on every route.
 local hills = map.heights and #map.heights >= 2
 local ROWS_Y, ROW_STEP, SIZE = 240, 66, 30
@@ -309,14 +345,12 @@ end
 -- 5. Settings: large buttons, because a finger in the cold is not exact. They are not inside the page: their tap must not also change the screen.
 text(pages[5], 0, 422, W, 20, MUTED, MID):set { text = "Tap here for the map" }
 local buttons = {}
-local BUTTON_H = set.both and 115 or 150
-for _, b in ipairs { { "map", "Map" }, { "gps", "GPS" }, { "vibration", "Vibration" } } do
-  if b[1] ~= "map" or set.both then
-    local o = box(root, 18, 48 + #buttons * (BUTTON_H + 10), 300, BUTTON_H, CARD, 26)
-    local m = BUTTON_H // 2
-    text(o, 82, m - 36, 208, 21, MUTED):set { text = b[2] }
-    buttons[#buttons + 1] = { key = b[1], box = o, icon = image(o, 20, m - 22, "sa"), value = text(o, 82, m - 6, 212, 28) }
-  end
+-- Always three. With only one map there is nothing to choose, so that button is pale.
+for i, b in ipairs { { "map", "Map", set.both }, { "gps", "GPS", true }, { "vibration", "Vibration", true } } do
+  local tall, on = 115, b[3] and true or false
+  local o = box(root, 18, 48 + (i - 1) * (tall + 10), 300, tall, on and CARD or theme.pale, 26)
+  text(o, 82, tall // 2 - 36, 208, 21, on and MUTED or theme.faint):set { text = b[2] }
+  buttons[i] = { key = b[1], on = on, box = o, icon = image(o, 20, tall // 2 - 22, "sa"), value = text(o, 82, tall // 2 - 6, 212, 28, on and WHITE or theme.faint) }
 end
 
 -- 6. Next turn, shown after the Overview: a large arrow, then the new way and what follows it.
@@ -371,7 +405,11 @@ text(alarm, 0, 332, W, 24, MUTED, MID):set { text = "back to the trail" }
 
 -- Shared top line.
 local head = box(root, 0, 0, W, 40)
-local gps_i, time_l, left_i, left_l = image(head, 40, 9, "ig"), text(head, 72, 6, 90, 24), image(head, 186, 10, "if"), text(head, 206, 6, 90, 24, WHITE, RIGHT)
+local power_l = text(head, 120, 8, 80, 20, MUTED, MID)
+local gps_i, time_l, left_i, left_l = image(head, EDGE_L, 9, "ig"), text(head, EDGE_L + 27, 6, 90, 24), image(head, 186, 10, "if"), text(head, EDGE_R - 100, 6, 100, 24, WHITE, RIGHT)
+-- With both maps a tap on the compass or the sign turns the map. Not inside the page: its tap must not also change the screen.
+local corner = set.both and box(root, EDGE_R - 74, 40, W - EDGE_R + 74, 109)
+if corner then corner:set { bg_opa = lvgl.OPA(0) } end
 
 local cap = box(root, 58, 42, 220, 28, BG, 14)
 local cap_l = text(cap, 0, 1, 220, 18, AMBER, MID)
@@ -460,11 +498,11 @@ draw[1] = function(now, live, x, y)
   draw_map(x or map.pts[1][1], y or map.pts[1][2], up, my)
   hide(marker, x == nil)
   put(marker, { y = my - 24 })
-  hide(m_north, set.map ~= "route")
-  src(m_north, "z" .. up)
   local action, action_in, change = trail.manoeuvre(r, map.turns)
   if r.off_route then change = nil end
-  put(m_turn, { w = change and 208 or 144 })
+  local far = trail.metres(r.off_route and r.off or action_in)
+  local right = 62 + trip.width(far, 24) + 12
+  put(m_turn, { w = change and right + 58 or right + 2 }); put(m_next, { x = right })
   hide(m_next, not change)
   if change then
     hide(m_next_none, PAINT[change] ~= nil)
@@ -472,13 +510,14 @@ draw[1] = function(now, live, x, y)
   end
   src(marker, (live and "m" or "g") .. dir16(heading - up))
   if r.off_route then
-    src(m_turn_i, "r" .. dir16(r.back - up)); put(m_turn_l, { text = trail.metres(r.off), text_color = AMBER })
+    src(m_turn_i, "r" .. dir16(r.back - up)); put(m_turn_l, { text = far, text_color = AMBER })
   else
-    src(m_turn_i, "n" .. action); put(m_turn_l, { text = trail.metres(action_in), text_color = live and WHITE or MUTED })
+    src(m_turn_i, "n" .. action); put(m_turn_l, { text = far, text_color = live and WHITE or MUTED })
   end
   local paint = x and not r.off_route and PAINT[r.colour]
   hide(m_sign, not paint)
   if paint then stripe(m_paint, paint, 54, 39) end
+  src(m_north, set.map == "route" and "z" .. up or "zn"); put(m_north, { y = paint and TURN_ROW + 30 or TURN_ROW - 20 })
   local street, arrow
   if not r.off_route then street, arrow = ahead.street(streets, map.turns, r.along) end
   local place = not r.off_route and ahead.place(points, r.along)
@@ -530,7 +569,7 @@ draw[3] = function(now, live)
         local t = s.temp .. "°"
         local left = 310 - trip.width(t, 28) - 4 - 26
         put(w.temp, { text = t })
-        if s.kind then put(w.sky, { x = left }); src(w.sky, "y" .. s.kind) end
+        if s.kind then put(w.sky, { x = left }); src(w.sky, "y" .. weather.picture(s.kind, not trip.day(times[i], map.lat0, map.lon0))) end
         room = left - 8 - 102
       end
       local what = p.kind == "colour" and NAME[p.colour] or p.kind == "top" and string.format("Top %d m", math.floor(p.h + 0.5)) or p.name or WHAT[p.kind]
@@ -544,20 +583,8 @@ draw[3] = function(now, live)
   put(a_height, { text = h and h.now .. " m" or "" })
 end
 draw[4] = function(now, live)
-  local left = eta(r.along, map.total)
-  local arrive, sunset, h = now + left, trip.sunset(now, map.lat0, map.lon0), trail.height(map, r.along)
-  put(t_arrive, { text = os.date("%H:%M", arrive) })
-  put(t_in, { text = "Arrive in " .. trip.span(left) })
-  local day_from = first_fix or now
-  local finish = math.max(arrive, sunset or arrive) + 1800
-  local function at(t) return DAY_X + math.floor(math.max(0, math.min(1, (t - day_from) / (finish - day_from))) * DAY_W) end
-  put(t_day, { w = math.max(8, at(sunset or finish) - DAY_X) })
-  put(t_done, { w = math.max(8, at(now) - DAY_X) })
-  put(t_now, { x = at(now) - 3 })
-  put(t_flag, { x = at(arrive) - 12 })
-  local spare = sunset and sunset - arrive
-  put(t_light, { text = not sunset and "no sunset today" or spare >= 0 and trip.span(spare) .. " before sunset" or trip.span(-spare) .. " after sunset",
-    text_color = spare and spare < 3600 and AMBER or WHITE })
+  local h = trail.height(map, r.along)
+  draw_arrival(now, r, first_fix, phone:sends() and {} or sky)
   local time = counted and now - counted or 0
   place_tiles()
   if set.gps == "always" then
@@ -566,14 +593,10 @@ draw[4] = function(now, live)
   end
   if h then show_tile(t_up, h.up .. " m"); show_tile(t_down, h.down .. " m"); show_tile(t_height, h.now .. " m") end
   show_tile(t_battery, battery and string.format("%d %%", math.floor(battery + 0.5)) or "--", battery and battery <= 20 and AMBER or WHITE)
-  local temp, kind = weather.now(forecast, phone:sends() and {} or sky, now)
-  hide(t_temp, not temp); hide(t_sky, not (temp and kind))
-  if temp then put(t_temp, { text = temp .. "°" }) end
-  if temp and kind then src(t_sky, "x" .. kind) end
 end
 draw[5] = function()
   for _, b in ipairs(buttons) do
-    if b.key == "map" then src(b.icon, set.map == "route" and "sa" or "sn"); put(b.value, { text = set.map == "route" and "Follows route" or "North up" })
+    if b.key == "map" then src(b.icon, (b.on and "s" or "d") .. (set.map == "route" and "a" or "n")); put(b.value, { text = set.map == "route" and "Follows route" or "North up" })
     elseif b.key == "gps" then src(b.icon, set.gps == "phone" and "sp" or "sg"); put(b.value, { text = set.gps == "screen" and "Screen on only" or set.gps == "phone" and "From phone" or "Always on" })
     else src(b.icon, set.vibration and "sv" or "so"); put(b.value, { text = set.vibration and "On" or "Off" }) end
   end
@@ -646,11 +669,17 @@ local function show()
   if set.gps == "phone" and not demo_ok then src(gps_i, pos == nil and "cs" or live and "cg" or "cy")
   else src(gps_i, pos == nil and "is" or live and "ig" or "iy") end
   put(time_l, { text = os.date("%H:%M", now) })
-  put(left_l, { text = trail.metres(r.left) })
+  do
+    local left = trail.metres(r.left)
+    local flag = EDGE_R - trip.width(left, 24) - 24
+    put(left_l, { text = left }); put(left_i, { x = flag })
+    put(power_l, { x = (EDGE_L + 27 + 66 + flag) // 2 - 40, text = battery and string.format("%d %%", math.floor(battery + 0.5)) or "", text_color = battery and battery <= 20 and AMBER or MUTED })
+  end
   for i = 1, #pages do hide(pages[i], i ~= design) end
   for _, b in ipairs(buttons) do hide(b.box, design ~= 5) end
   local lost = r.off_route and (design == 3 or design == 6)
   hide(alarm, not lost)
+  if corner then hide(corner, design ~= 1) end
   hide(m_bar, design ~= 1); hide(m_climb, design ~= 1 or not panel_on)
   if lost then src(alarm_i, "k" .. dir16((r.back - heading) % 360)); put(alarm_l, { text = trail.metres(r.off) }) end
   draw[design](now, live or pos == nil, x, y)
@@ -676,9 +705,14 @@ for _, s in ipairs { { "overview", 2 }, { "turn", 6 }, { "ahead", 3 }, { "trip",
   if not (type(setup.screens) == "table" and setup.screens[s[1]] == false) then order[#order + 1] = s[2] end
 end
 on_tap({ pages[1], pages[2], pages[3], pages[4], pages[5], pages[6], alarm, head }, function() here = here % #order + 1; design = order[here] end)
+local function turn_map()
+  set.map, facing = set.map == "route" and "north" or "route", nil
+  settings.save(set)
+end
+if corner then on_tap({ corner }, turn_map) end
 for _, b in ipairs(buttons) do
-  on_tap({ b.box }, function()
-    if b.key == "map" then set.map, facing = set.map == "route" and "north" or "route", nil
+  if b.on then on_tap({ b.box }, function()
+    if b.key == "map" then turn_map()
     elseif b.key == "gps" then
       set.gps = set.gps == "always" and "screen" or set.gps == "screen" and "phone" or "always"
       if set.gps ~= "screen" then -- the place comes from somewhere else now
@@ -692,7 +726,7 @@ for _, b in ipairs(buttons) do
       if set.vibration then buzz.play(buzz.TURN) end
     end
     settings.save(set)
-  end)
+  end) end
 end
 on_tap({ m_bar, m_climb }, function() panel_on = not panel_on end)
 

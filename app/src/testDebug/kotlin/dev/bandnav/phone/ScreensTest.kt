@@ -31,6 +31,7 @@ import dev.bandnav.core.MapChoice
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import dev.bandnav.core.Marks
 import dev.bandnav.core.Device
@@ -63,7 +64,7 @@ class ScreensTest {
     @get:Rule val rule = createEmptyComposeRule()
     private val root = File(System.getProperty("bandnav.root")!!)
     private val out = File(root, "build/shots").apply { mkdirs() }
-    private val app get() = ApplicationProvider.getApplicationContext<BandNavApp>()
+    private val app get() = ApplicationProvider.getApplicationContext<BandNavApp>().also { it.air = null } // no real service in a test
     private lateinit var scenario: ActivityScenario<MainActivity>
     private var mode = ""
 
@@ -75,6 +76,7 @@ class ScreensTest {
     }
 
     private fun prepare(region: Boolean, buildings: Int? = 539_867, device: Device? = Device.BAND_9_PRO) {
+        app.settings.direct = false // most of the tests send with Gadgetbridge
         if (device != null) { app.settings.device = device; app.settings.trust(device) }
         fun square(id: String, name: String, parent: String?, w: Double, e: Double) =
             """{"properties":{"id":"$id","name":"$name","parent":${parent?.let { "\"$it\"" }},"urls":{"pbf":"https://download.geofabrik.de/$id-latest.osm.pbf"}},"geometry":{"coordinates":[[[[$w,49],[$e,49],[$e,52],[$w,52],[$w,49]]]]}}"""
@@ -224,19 +226,18 @@ class ScreensTest {
         rule.onNodeWithContentDescription("Menu for", substring = true).performClick(); shot("routes-menu")
         rule.onNodeWithText("Delete").performClick(); shot("delete")
         rule.onNodeWithText("Keep").performClick()
-        rule.onNodeWithContentDescription("Maps").performClick(); shot("regions")
-        rule.onNodeWithContentDescription("Find a region").performClick()
+        maps(); shot("regions")
+        rule.onNodeWithText("Find a map").performScrollTo().performClick()
         wait("the list") { shows("Královéhradecký kraj") }
         shot("browse")
-        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        rule.waitForIdle()
+        repeat(3) { scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }; rule.waitForIdle() }
         settings()
         rule.onNodeWithText("About BandNav").performScrollTo().performClick(); shot("about")
         assertTrue("the version", shows("Version ${BuildConfig.VERSION_NAME}, build ${BuildConfig.VERSION_CODE}"))
         rule.onNodeWithText("Credits").performScrollTo().performClick(); rule.onNodeWithText("Weather").performScrollTo(); shot("about-end")
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         rule.waitForIdle()
-        assertTrue("back in the settings", shows("Weather source"))
+        assertTrue("back in the settings", shows("Send with"))
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         rule.waitForIdle()
         weather()
@@ -290,12 +291,21 @@ class ScreensTest {
         wait("the sheet is closed") { !shows("Done") }
     }
 
+    private fun maps() {
+        rule.onNodeWithContentDescription("Settings").performClick()
+        rule.onNode(hasText("Maps") and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the maps") { shows("Find a map") }
+    }
+
     private fun settings() {
         rule.onNodeWithContentDescription("Settings").performClick(); shot("settings")
-        row("Look", "settings-look"); row("Map direction", "settings-map"); row("Screens on the band", "settings-screens")
-        rule.onNodeWithText("Walking speed").performScrollTo(); rule.onNodeWithContentDescription("Slower").performScrollTo().performClick()
-        shot("settings-middle")
-        rule.onNodeWithText("About BandNav").performScrollTo(); shot("settings-end")
+        rule.onNodeWithText("New routes start with").performScrollTo().performClick(); wait("the page") { shows("Each route can still", part = true) }; shot("settings-start")
+        row("Look", "settings-look"); row("Map direction", "settings-map"); row("Screens", "settings-screens"); row("GPS", "settings-gps")
+        rule.onNodeWithContentDescription("Back").performClick(); wait("the settings") { shows("Send with") }
+        rule.onNode(hasText("Walking speed") and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the speed") { shows("Done") }; rule.onNodeWithContentDescription("Slower").performClick(); shot("settings-speed")
+        rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick); wait("closed") { !shows("Done") }
+        row("Send with", "settings-send"); row("Appearance", "settings-appearance")
         org.junit.Assert.assertEquals(3.5, app.settings.kmh, 0.0)
         org.junit.Assert.assertEquals("a scheme tried on one route is not the preferred one", "dark", app.settings.look.scheme)
     }
@@ -328,8 +338,8 @@ class ScreensTest {
     private fun weather(name: String = "weather") {
         serve().use {
             app.places = { PlaceSearch("http://localhost:${it.localPort}") { url -> url.host == "localhost" } }
-            rule.onNodeWithContentDescription("Weather").performClick(); shot("$name-sheet")
-            rule.onNodeWithText("Update weather").performScrollTo().performClick()
+            menu(); rule.onNodeWithText("Weather now").performSemanticsAction(SemanticsActions.OnClick); wait("the weather of the route") { shows("At my place") }; shot("$name-sheet")
+            rule.onNodeWithText("At my place").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
             shot("$name-choose")
             // Refused location leads to the places.
             rule.onNodeWithText("Use my location").performSemanticsAction(SemanticsActions.OnClick)
@@ -354,7 +364,7 @@ class ScreensTest {
             wait("the sheet is closed") { !shows("Done") }
             menu()
             shot("$name-menu")
-            rule.onNodeWithText("Weather for this route").performClick()
+            rule.onNodeWithText("Weather now").performClick()
             wait("the message") { shows("Sent to Gadgetbridge", part = true) }
             shot(name)
             val message = shadowOf(app).broadcastIntents.last { it.action == Sender.WEATHER }
@@ -362,7 +372,7 @@ class ScreensTest {
             org.junit.Assert.assertTrue("currentTemp" in message.getStringExtra("WeatherJson")!!)
         }
         offline()
-        rule.onNodeWithText("Update weather").performScrollTo().performClick()
+        rule.onNodeWithText("At my place").performScrollTo().performClick()
         wait("the problem") { shows("No weather now", part = true) }
         shot("$name-failed")
         rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
@@ -391,7 +401,7 @@ class ScreensTest {
 
     private fun keys(name: String) {
         rule.onNodeWithContentDescription("Settings").performClick()
-        rule.onNode(hasText("Weather source") and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNode(hasText("Weather") and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         wait("the services") { shows("Done") }
         rule.onNodeWithText("OpenWeather").performScrollTo().performClick()
         rule.onNode(hasSetTextAction()).performScrollTo().performTextInput("made-up-key")
@@ -423,7 +433,7 @@ class ScreensTest {
         rule.onNodeWithText("Update the map").performScrollTo(); shot("buildings-missing")
         scenario.close()
         start(dark)
-        rule.onNodeWithContentDescription("Maps").performClick()
+        maps()
         rule.onNodeWithContentDescription("Use my location").performClick(); shot("location")
         rule.onNodeWithText("Not now").performClick()
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
@@ -450,8 +460,9 @@ class ScreensTest {
         val key = ByteArray(16) { it.toByte() }.joinToString("") { "%02x".format(it) }
         app.box = object : SecretBox { override fun lock(content: ByteArray) = content; override fun open(locked: ByteArray) = locked }
         val said = ArrayList<String>()
+        var extra = emptyList<Band>()
         app.bands = object : Bands(app) {
-            override fun paired() = listOf(pro, watch)
+            override fun paired() = (listOf(pro, watch) + extra).filter { it.address !in app.settings.forgotten }
             override fun socket(band: Band): Pair<BandSocket, () -> Unit> {
                 val process = ProcessBuilder("python3", "-I", File(root, "app/src/test/python/fake_band.py").path, "normal", *app.routes.all.value.map { it.id }.toTypedArray()).redirectErrorStream(true).start()
                 val lines = process.inputStream.bufferedReader()
@@ -488,9 +499,9 @@ class ScreensTest {
         built("for the watch")
         assertEquals(Device.WATCH_6, Device.madeFor(editor().face!!))
         assertEquals(FaceRules.WRONG_DEVICE, FaceRules.problem(editor().face!!, Device.WATCH_4))
-        tile("Map direction") { assertTrue(!shows("Follows route and north up")); shot("device-choices-map") }
+        tile("Map direction") { assertTrue(shows("Follows route and north up")); shot("device-choices-map") }
         tile("Screens") { assertTrue(!shows("Map, GPS and vibration on the band")); shot("device-choices-screens") }
-        tile("GPS") { assertTrue(!shows("Store the forecast")); shot("device-choices-start") }
+        tile("GPS") { assertTrue(shows("Store the forecast")); shot("device-choices-start") }
 
         // Gadgetbridge: the user compares.
         rule.onNodeWithText("Send to Gadgetbridge").performClick()
@@ -516,10 +527,44 @@ class ScreensTest {
         shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         app.hub.connect(pro)
         wait("connected") { app.hub.state.value.connection == Connection.ON }
-        rule.onNodeWithContentDescription("Settings").performClick()
-        wait("the paired ones") { shows("Paired with this phone") }
-        rule.onNodeWithText("Each device has its own key.").performScrollTo(); shot("device-settings")
-        assertTrue(shows("Connected, key saved") && shows("Key needed to log in"))
+        // One more: found nearby, paired, and its key.
+        val third = Band("Redmi Watch 4 6A4E", "w4")
+        app.pairing = object : Pairing(app) {
+            override fun search(found: (Band) -> Unit, end: () -> Unit): java.io.Closeable? { found(third); found(third); found(pro); return java.io.Closeable {} }
+            override suspend fun pair(band: Band): Boolean { extra = listOf(band); return true }
+        }
+        rule.onNodeWithContentDescription("Devices").performClick()
+        wait("my devices") { shows("My devices") }
+        shot("device-settings")
+        assertTrue(shows("Connected", part = true) && shows("Key needed") && shows("Enter key"))
+        assertTrue("no search during a connection", !shows("Searching…"))
+        rule.onNodeWithContentDescription("Search").performSemanticsAction(SemanticsActions.OnClick)
+        scenario.onActivity { a ->
+            val asked = shadowOf(a).lastRequestedPermission
+            assertTrue(Manifest.permission.BLUETOOTH_SCAN in asked.requestedPermissions)
+            shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.POST_NOTIFICATIONS)
+            a.onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, IntArray(asked.requestedPermissions.size))
+        }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Search").performSemanticsAction(SemanticsActions.OnClick)
+        wait("it is found once, and only the new one") { rule.onAllNodesWithText("Redmi Watch 4").fetchSemanticsNodes().size == 1 && rule.onAllNodesWithText("Smart Band 9 Pro").fetchSemanticsNodes().size == 1 }
+        shot("device-add")
+        rule.onAllNodesWithText("Connect").onLast().performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("its key") { shows("Key of Redmi Watch 4 6A4E") }; shot("device-add-key")
+        rule.onNodeWithText("Where do I find the key?").performScrollTo().performSemanticsAction(SemanticsActions.OnClick); wait("where") { shows("Open the guide") }; shot("device-add-where")
+        rule.onNodeWithText("Close").performSemanticsAction(SemanticsActions.OnClick)
+        wait("in the list") { shows("Redmi Watch 4") && !shows("Key of", part = true) }
+        // The page of the band: its key is shown on a tap, and forgetting takes the device out of the list.
+        app.bandKey.save(key, third)
+        rule.onNode(hasText("Redmi Watch 4") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+        wait("the page") { shows("Forget") }; shot("device-page")
+        assertFalse("hidden until asked", shows(key.take(8), part = true))
+        rule.onNodeWithText("Show").performSemanticsAction(SemanticsActions.OnClick)
+        wait("the key") { shows(key.take(8), part = true) }; shot("device-key-shown")
+        rule.onAllNodesWithText("Close").onFirst().performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNode(hasText("Forget") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+        wait("it is gone, but still nearby") { !shows("Forget") && app.settings.forgotten == setOf("w4") }
+        assertTrue(!app.bandKey.has(third) && app.settings.forgotten == setOf("w4") && app.hub.state.value.connection == Connection.ON)
         rule.onNodeWithContentDescription("Routes").performClick()
         wait("the route") { shows("Send to Redmi Watch 6") }
         rule.onNodeWithText("Send to Redmi Watch 6").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
@@ -566,28 +611,34 @@ class ScreensTest {
         start(dark = true, share = gpx)
         rule.waitForIdle()
         built("the file is built")
-        assertEquals("off until it is switched on", false, app.settings.direct)
         rule.onNodeWithText("Send to Gadgetbridge").assertExists(); shot("direct-off")
         app.settings.direct = true
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         scenario.close(); start(dark = true, share = gpx); built("again, for the band")
         rule.onNodeWithText("Send to band").performClick()
-        wait("the settings, because the key is missing") { shows("Key needed to log in") }
-        rule.onNodeWithText("Key needed to log in").performScrollTo(); shot("direct-settings")
-        rule.onNode(hasText("Key needed to log in") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
-        wait("the sheet") { shows("The same key as in Gadgetbridge", part = true) }
+        wait("the devices, because the key is missing") { shows("Key needed") }
+        shot("direct-settings")
+        rule.onNode(hasText("Key needed") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+        wait("the page") { shows("Needed to connect") }
+        rule.onAllNodesWithText("Enter key").onLast().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the sheet") { shows("You do this once", part = true) }
         rule.onNode(hasSetTextAction()).performTextInput("not a key")
-        rule.onNodeWithText("Save").performSemanticsAction(SemanticsActions.OnClick)
-        wait("a hint") { shows("This is not a band key", part = true) }
+        rule.onNodeWithText("Save").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("a hint") { shows("This is not a key", part = true) }
         shot("direct-key")
-        rule.onNode(hasSetTextAction()).performTextReplacement("0x$key")
-        rule.onNodeWithText("Save").performSemanticsAction(SemanticsActions.OnClick)
-        wait("the key is kept") { shows("Key saved, encrypted") }
+        rule.onNode(hasSetTextAction()).performTextReplacement("")
+        app.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("", "0x$key"))
+        rule.onNodeWithText("Paste").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("Save").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        wait("the key is kept") { shows("Saved") }
+        rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
+        wait("the page is closed") { !shows("Forget") }
         for (f in File(app.dataDir, "shared_prefs").listFiles().orEmpty()) assertTrue(f.name, key !in f.readText())
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         wait("the route") { shows("Send to band") }
         shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT)
-        fun send(until: String) { rule.onNodeWithText("Send to band").performScrollTo().performSemanticsAction(SemanticsActions.OnClick); wait(until) { shows(until) } }
+        fun send(until: String) { if (!shows("Send to band")) { rule.onNodeWithContentDescription("Menu for", substring = true).performScrollTo().performSemanticsAction(SemanticsActions.OnClick); wait("the menu") { shows("Send again") } }
+            rule.onNodeWithText(if (shows("Send again")) "Send again" else "Send to band").performScrollTo().performSemanticsAction(SemanticsActions.OnClick); wait(until) { shows(until) } }
         shot("band-off")
         send("The watchface is on the band."); shot("direct-done")
         assertTrue("the link stays until the answer", said.isEmpty())
@@ -597,10 +648,11 @@ class ScreensTest {
         script = "full"; send("Not sent"); shot("direct-full")
         script = "none"; rule.onNodeWithText("Try again").performClick(); wait("no link") { shows(BandHub.NO_LINK) }; shot("direct-none")
         rule.onNodeWithText("Close").performClick()
-        // The sheet of the band: last values, a link that does not come, then a hike.
+        // The page of the devices: a link that does not come, then a hike.
         fun pill() = rule.onNodeWithContentDescription("Band").performSemanticsAction(SemanticsActions.OnClick)
+        fun home() { rule.onNodeWithContentDescription("Routes").performSemanticsAction(SemanticsActions.OnClick); wait("the routes") { !shows("My devices") } }
         fun press(text: String) = rule.onNodeWithText(text).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
-        pill(); wait("the sheet") { shows("Connect") }; shot("band-sheet-off")
+        pill(); wait("the devices") { shows("Connect") }; shot("band-sheet-off")
         val g = shadowOf(app.getSystemService(android.location.LocationManager::class.java)).apply { setProviderEnabled("gps", true) }
         press("Connect")
         wait("the question for the location") { shadowOf(app).run { true } }
@@ -619,10 +671,9 @@ class ScreensTest {
         others.removePackage("nodomain.freeyourgadget.gadgetbridge")
         press("Disconnect"); wait("off") { shows("Connect") }
         script = "walk"; press("Connect")
-        wait("connected") { shows("Connected") }; shot("band-sheet-on")
+        wait("connected") { shows("Connected, 81 %") }; shot("band-sheet-on")
         assertEquals(HikeService::class.java.name, shadowOf(app).nextStartedService.component!!.className)
-        rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
-        wait("closed") { !shows("Watchfaces") }
+        home()
         val route = app.routes.all.value.first()
         val first = GpxReader.read(app.routes.gpx(route.number).inputStream()).points
         for (p in first.take(6)) {
@@ -637,8 +688,9 @@ class ScreensTest {
             // On the PC the squares are asked for only when somebody looks.
             repeat(12) { shot("hike-real"); shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100)); Thread.sleep(400) }
         }
-        press("Start hike"); wait("the question") { shows("Demo walk") }
-        shot("hike-start"); flip("Broadcast GPS"); wait("the times") { shows("Refresh") }; shot("hike-start-broadcast")
+        press("Start hike"); wait("the question") { shows("Hike together") }
+        shot("hike-start"); rule.onNodeWithText("Close").performSemanticsAction(SemanticsActions.OnClick); wait("closed") { !shows("Hike together") }
+        rule.onNodeWithContentDescription("Menu for", substring = true).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         fun more() { if (shows("Broadcast GPS", part = true) || shows("km done")) return; rule.onNode(hasText("km left", substring = true) and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick); wait("the panel") { shows("km done") } }
         fun less() { rule.onNodeWithContentDescription("Show less").performSemanticsAction(SemanticsActions.OnClick); wait("the thin bar") { !shows("km done") } }
         press("Demo walk"); wait("the hike") { shows("km left", part = true) }; drawn("the map")
@@ -655,8 +707,7 @@ class ScreensTest {
         wait("the row of the hike") { shows("On a hike:", part = true) }; shot("hike-routes")
         rule.onNodeWithText("On a hike:", substring = true).performSemanticsAction(SemanticsActions.OnClick); wait("the map again") { shows("km left", part = true) }
         more(); press("End demo"); wait("routes") { shows("Start hike") && app.hub.state.value.connection == Connection.OFF }
-        press("Start hike"); wait("the question") { shows("Demo walk") }
-        rule.onAllNodesWithText("Start hike").onLast().performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        press("Start hike"); wait("the question") { shows("Hike together") }; press("Start")
         wait("a real hike") { shows("km left", part = true) && app.hub.state.value.connection == Connection.ON }
         for (p in first.take(30).takeLast(8)) {
             shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(6))
@@ -670,13 +721,13 @@ class ScreensTest {
         if (shows("On a hike:", part = true)) rule.onNodeWithText("On a hike:", substring = true).performSemanticsAction(SemanticsActions.OnClick)
         wait("the hike") { shows("km left", part = true) }; drawn("the light map"); shot("hike-real"); more(); shot("hike-open")
         press("End hike"); wait("the end") { app.hub.state.value.connection == Connection.OFF && shows("Routes") }
-        pill(); wait("the sheet") { shows("Connect") }; press("Connect"); wait("connected") { shows("Connected") }
-        rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
+        pill(); wait("the devices") { shows("Connect") }; press("Connect"); wait("connected") { shows("Connected, 81 %") }
+        home()
         scenario.close(); start(dark = false)
         wait("the light one") { shows("81 %") }; shot("band-on")
-        pill(); wait("the sheet") { shows("Disconnect") }; shot("band-sheet-on")
+        pill(); wait("the devices") { shows("Disconnect") }; shot("band-sheet-on")
         press("Disconnect"); wait("not connected") { shows("Not connected") }; shot("band-sheet-off")
-        rule.onNodeWithText("Done").performSemanticsAction(SemanticsActions.OnClick)
+        home()
         found = found + Band("Xiaomi Smart Band 9 Pro C3D4", "b"); script = "normal"
         send("Which one?"); shot("direct-choose")
         app.bandKey.save(key, found.last()) // each has its own
@@ -708,7 +759,7 @@ class ScreensTest {
         rule.onNodeWithText("Disconnect").performClick(); wait("the end") { said.size > before }
         assertEquals("two were sent now: $said", 2, said.last().split("face ").size - 1)
         assertEquals(2, app.hub.state.value.facts!!.on!!.size)
-        assertTrue(shows("On the band") && shows("Only on the phone"))
+        assertTrue(shows("On Band 9 Pro") && (shows("Only on the phone") || shows("Forecast goes along")))
         shot("collection-status")
         scenario.close()
     }
@@ -756,16 +807,17 @@ class ScreensTest {
             wait("no camera") { shows("BandNav may not use the camera") }; shot("scan-refused")
             rule.onNodeWithContentDescription("Close").performSemanticsAction(SemanticsActions.OnClick); wait("closed") { !shows("Join a hike") }
             // The one who invites.
-            press("Start hike"); wait("the start again") { shows("Demo walk") }
+            rule.onAllNodesWithContentDescription("Menu for", substring = true).onFirst().performScrollTo().performSemanticsAction(SemanticsActions.OnClick); press("Start hike"); wait("the start again") { shows("Hike together") }
             wait("the group of the last hike is over") { !shows("Start and join") }
             scenario.close(); start(dark)
             assertTrue(!shows("Start and join"))
-            wait("the start is still open, or the routes") { shows("Demo walk") || shows("Routes") }
-            if (!shows("Demo walk")) { press("Start hike"); wait("the start") { shows("Demo walk") } }
+            wait("the start is still open, or the routes") { shows("Hike together") || shows("Routes") }
+            if (!shows("Hike together")) { rule.onAllNodesWithContentDescription("Menu for", substring = true).onFirst().performScrollTo().performSemanticsAction(SemanticsActions.OnClick); press("Start hike"); wait("the start") { shows("Hike together") } }
             if (!shows("Start and invite")) { flip("Hike together"); wait("invite") { shows("Start and invite") } }
             shot("together-start")
-            press("Demo walk"); allow()
+            press("Start and invite"); allow()
             wait("the code") { app.hub.state.value.walk?.party != null && shows("Scan it in BandNav on the other phone") }
+            app.hub.play() // a demo, so that the test can go along the route
             val party = app.hub.state.value.walk!!.party!!
             val invite = dev.bandnav.core.Invites.read(party.code)!!
             val group = dev.bandnav.core.Company(invite.key, invite.points[0].lat, invite.points[0].lon)
@@ -875,7 +927,14 @@ class ScreensTest {
     private fun small(dark: Boolean) {
         prepare(region = false)
         start(dark); shot("empty")
-        rule.onNodeWithContentDescription("Maps").performClick(); shot("regions-empty")
+        maps(); shot("regions-empty")
+        scenario.close()
+        app.settings.direct = true
+        start(dark); wait("the first start") { shows("Find my band") }; shot("first")
+        rule.onNodeWithContentDescription("Add").performSemanticsAction(SemanticsActions.OnClick); wait("what to add") { shows("Map for later") && shows("Join a hike") }; shot("first-add")
+        rule.onNodeWithText("Close").performSemanticsAction(SemanticsActions.OnClick); wait("closed") { !shows("Map for later") }
+        rule.onNodeWithText("Find my band").performSemanticsAction(SemanticsActions.OnClick); wait("the devices") { shows("Not in the list?", part = true) }; shot("first-devices")
+        app.settings.direct = false; wait("with Gadgetbridge") { shows("Connect with BandNav") }; shot("devices-gadgetbridge")
         scenario.close()
         start(dark, share = "<!DOCTYPE gpx [<!ENTITY a \"b\">]><gpx/>".toByteArray())
         wait("the refusal") { shows("DOCTYPE", part = true) }
@@ -883,7 +942,7 @@ class ScreensTest {
         scenario.close()
         start(dark, share = gpx)
         // There is no network here, so this shows the sheet with a failed request for the size.
-        wait("the question") { shows("Download this map?") }
+        wait("the question") { shows("Download the map?") }
         wait("the answer") { shows("Try again") }
         shot("map-sheet")
         scenario.close()
@@ -991,7 +1050,7 @@ class ScreensTest {
         scenario.close()
         start(dark = false); shot("large-empty")
         rule.onNodeWithContentDescription("Settings").performClick(); shot("large-settings")
-        rule.onNodeWithText("Walking speed").performScrollTo(); shot("large-settings-middle")
+        rule.onNodeWithText("New routes start with").performScrollTo().performClick(); shot("large-settings-start"); rule.onNodeWithContentDescription("Back").performClick()
         rule.onNodeWithText("About BandNav").performScrollTo(); shot("large-settings-end")
         scenario.close()
         val gpx = File(app.filesDir, "a.gpx").apply { writeBytes(this@ScreensTest.gpx) }

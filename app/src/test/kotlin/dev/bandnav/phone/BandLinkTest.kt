@@ -49,6 +49,20 @@ class BandLinkTest {
         assertFalse(r.info.charging)
     }
 
+    /** A Redmi Watch 4 speaks the first version of the protocol: other packets, other encryption, and nothing is confirmed. */
+    @Test fun theOldProtocol() {
+        val r = send("old-normal")
+        assertNull("${r.error}", r.error)
+        assertEquals("login; start 0; face 412345; set 1", r.band)
+        assertEquals(true, r.done)
+        assertEquals(1f, r.steps.last())
+        assertEquals(81, r.info!!.battery)
+        assertEquals("login; start 2; delete; start 0; face 412345; set 1", send("old-installed").band)
+        val wrong = send("old-normal", ByteArray(16))
+        assertTrue("${wrong.error}", "key does not fit" in wrong.error!!.message!!)
+        assertEquals("a watch that does not say its version", "login; start 0; face 412345; set 1", send("mute-normal").band)
+    }
+
     @Test fun replacesTheOldOne() = assertEquals("login; start 2; delete; start 0; face 412345; set 1", send("installed").band)
 
     @Test fun goesOnWhereItStoppedAndWaitsForTheBand() {
@@ -71,8 +85,11 @@ class BandLinkTest {
     }
 
     /** What happens on a hike: questions, weather below zero, waking, and a link that breaks while nobody asks. */
-    @Test fun staysConnected() {
-        val process = ProcessBuilder("python3", "-I", File(System.getProperty("bandnav.root")!!, "app/src/test/python/fake_band.py").path, "walk").redirectErrorStream(true).start()
+    @Test fun staysConnected() = walk("walk")
+    @Test fun staysConnectedWithTheOldProtocol() = walk("old-walk")
+
+    private fun walk(mode: String) {
+        val process = ProcessBuilder("python3", "-I", File(System.getProperty("bandnav.root")!!, "app/src/test/python/fake_band.py").path, mode).redirectErrorStream(true).start()
         val said = process.inputStream.bufferedReader()
         val ended = java.util.concurrent.CountDownLatch(1)
         try {
@@ -80,6 +97,7 @@ class BandLinkTest {
             val link = BandLink(s.getInputStream(), s.getOutputStream(), key, ended::countDown)
             link.login()
             assertEquals(81, link.info().battery)
+            link.here(12.5, -34.25, 1_800_000_000L) // somewhere in the sea
             assertEquals(listOf("365" to false, "167000001" to true), link.faces().map { it.id to it.on })
             assertTrue(link.choose("167000001"))
             assertFalse("not there", link.choose("167000009"))
@@ -91,7 +109,7 @@ class BandLinkTest {
             s.close()
             assertTrue("the end is told", ended.await(5, java.util.concurrent.TimeUnit.SECONDS))
             assertThrows(java.io.IOException::class.java) { link.faces() }
-            assertEquals("login; wake; set 0; wake; weather -7; days -12 -20 -21; hours" + (0 until 23).joinToString("") { " ${-it}" }, said.readText().trim())
+            assertEquals("login; here 12.5000 -34.2500; wake; set 0; wake; weather -7; days -12 -20 -21; hours" + (0 until 23).joinToString("") { " ${-it}" }, said.readText().trim())
         } finally {
             process.destroy()
         }

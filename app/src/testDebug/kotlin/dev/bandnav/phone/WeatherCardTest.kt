@@ -25,7 +25,7 @@ import kotlin.concurrent.thread
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [31])
 class WeatherCardTest {
-    private val app get() = ApplicationProvider.getApplicationContext<BandNavApp>()
+    private val app get() = ApplicationProvider.getApplicationContext<BandNavApp>().also { it.air = null } // no real service in a test
     private val socket = ServerSocket(0)
     private var status = "200 OK"
     private var asked = 0
@@ -50,6 +50,7 @@ class WeatherCardTest {
     private fun model(): WeatherModel {
         app.weather = { WeatherClient("http://localhost:${socket.localPort}", "http://localhost:${socket.localPort}", "http://localhost:${socket.localPort}") { url -> url.host == "localhost" } }
         app.settings.weather = WeatherChoice.OPEN_METEO
+        app.settings.direct = false
         return WeatherModel(app)
     }
 
@@ -72,6 +73,7 @@ class WeatherCardTest {
         assertNull("no Gadgetbridge", card.report!!.sent)
         assertEquals("Warszawa" to 73, card.report!!.place to 73)
         assertEquals(601, card.report!!.code)
+        assertEquals("Open-Meteo", card.report!!.source)
         shadowOf(app.packageManager).installPackage(PackageInfo().apply { packageName = "nodomain.freeyourgadget.gadgetbridge" })
         card.update(warsaw)
         card.settle()

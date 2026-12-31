@@ -197,7 +197,7 @@ class VersionFiveTest {
               assert(screen() == name, "screen " .. i .. " is " .. screen() .. " instead of " .. name .. ": " .. M.texts())
               pictures()
               if name == "trip" then assert(M.texts():find("7°"), "forecast") end
-              if name == "settings" then assert((M.texts():find("| Map |") ~= nil) == (choice == "both"), "map button: " .. M.texts()) end
+              if name == "settings" then assert(M.texts():find("Map |") and (M.find("/?d[an]%.png") == nil) == (choice == "both"), "the map button is pale without a choice: " .. M.texts()) end
               if i <= #want then M.tap(480) end
             end
             -- Along the whole route on the map, so that every tile it asks for is there.

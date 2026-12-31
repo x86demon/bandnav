@@ -15,9 +15,18 @@ public data class Theme(
     /** Panels and buttons of the watchface, and the small units beside numbers. */
     val card: Int, val unit: Int,
 ) {
+    /** A button without a choice, and the words on it. */
+    val pale: Int get() = mix(card, bg, 0.45f)
+    val faint: Int get() = mix(muted, bg, 0.5f)
+
+    private fun mix(a: Int, b: Int, k: Float): Int {
+        fun part(shift: Int) = Math.round((a shr shift and 0xFF) * k + (b shr shift and 0xFF) * (1 - k)) shl shift
+        return 0xFF000000.toInt() or part(16) or part(8) or part(0)
+    }
+
     public fun toLua(): String {
         val plain = listOf(
-            "bg" to bg, "text" to text, "muted" to muted, "alert" to alert, "soft" to soft, "day" to day, "card" to card, "unit" to unit,
+            "bg" to bg, "text" to text, "muted" to muted, "alert" to alert, "soft" to soft, "day" to day, "card" to card, "unit" to unit, "pale" to pale, "faint" to faint,
             "steep" to steep, "medium" to medium, "gentle" to gentle,
         )
         fun fields(all: List<Pair<String, Int>>) = all.joinToString { (k, v) -> "$k = \"${hex(v)}\"" }

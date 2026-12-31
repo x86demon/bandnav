@@ -27,13 +27,14 @@ import java.io.File
 import java.net.ServerSocket
 import java.net.Socket
 import java.time.Duration
+import kotlinx.coroutines.launch
 import kotlin.concurrent.thread
 
 /** The connection for a hike, with the pretend band and a walk along the real route. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [31])
 class BandHubTest {
-    private val app get() = ApplicationProvider.getApplicationContext<BandNavApp>()
+    private val app get() = ApplicationProvider.getApplicationContext<BandNavApp>().also { it.air = null } // no real service in a test
     private val key = ByteArray(16) { it.toByte() }.joinToString("") { "%02x".format(it) }
     private val number = 167220001
     private val processes = ArrayList<Process>()
@@ -106,6 +107,30 @@ class BandHubTest {
 
     private fun said(i: Int): String { processes[i].waitFor(); return logs[i].readText().trim() }
 
+    /** One device is let go before the next one is connected, and the hike stays. */
+    @Test fun changesTheDevice() {
+        val watch = Band("Redmi Watch 4 6A4E", "w")
+        app.bandKey.save(key, watch)
+        app.hub.start(number, broadcast = true)
+        app.hub.connect(app.bands.paired().single())
+        wait("the band") { state.connection == Connection.ON && state.route == number }
+        assertEquals("a", state.to?.address)
+        at(100.0); wait("a place") { state.placed != null }
+        mode = "old-walk"
+        var free = false
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch { app.hub.free(); free = true }
+        wait("let go") { free }
+        assertTrue("$state", state.to == null && state.walk != null && app.hub.current == null)
+        app.hub.connect(watch)
+        wait("the watch, with the old protocol") { state.connection == Connection.ON }
+        assertEquals("w" to "Redmi Watch 4 6A4E", state.to?.address to state.facts?.name)
+        app.hub.finish()
+        wait("the end") { state.connection == Connection.OFF && !processes[1].isAlive }
+        val (first, second) = said(0) to said(1)
+        assertTrue(first, first.split("; ").last { it.startsWith("place") }.startsWith("place 0/"))
+        assertTrue(second, second.startsWith("login") && "Error" !in second)
+    }
+
     @Test fun aHikeWithABrokenLink() {
         app.hub.connect()
         assertEquals(Connection.CONNECTING, state.connection)
@@ -113,6 +138,7 @@ class BandHubTest {
         val facts = state.facts!!
         assertEquals(listOf<Any?>(81, false, 9_500_000L, 15_000_000L, 2, 1), listOf(facts.battery, facts.charging, facts.free, facts.total, facts.faces, facts.ours))
         assertTrue(state.alerts)
+        assertEquals("the card can show it", "Three trails" to "Open-Meteo", app.hub.told.value!!.let { it.place to it.source })
 
         val service = Robolectric.buildService(HikeService::class.java, Intent()).create().startCommand(0, 1)
         val shadow = shadowOf(service.get())
@@ -149,6 +175,22 @@ class BandHubTest {
         val wakes = Regex("wake").findAll(rest).count()
         assertTrue("$wakes wakes for ${turns.size - 1} turns and the finish: $rest", wakes in turns.size..turns.size + Hike.route.sections.size)
         assertTrue(rest, "weather -8" in rest)
+    }
+
+    /** Every hour the band gets the weather of the route, of the chosen place, or of the last known own place. */
+    @Test fun whereTheHourlyWeatherIsFor() = kotlinx.coroutines.runBlocking {
+        val kept = app.getSharedPreferences("weather", android.content.Context.MODE_PRIVATE)
+        fun keep(name: String, s: Spot) = kept.edit().putString(name, json.encodeToString(s)).commit()
+        assertNull("nothing was chosen", app.hub.weatherSpot(null))
+        keep("spot", Spot("Praha", 50.09, 14.42))
+        assertEquals("Praha", app.hub.weatherSpot(null)!!.name)
+        assertEquals("Three trails", app.hub.weatherSpot(app.routes.find(number))!!.name)
+        keep("spot", Spot.HERE)
+        assertNull("no place is known", app.hub.weatherSpot(null))
+        keep("here", Spot("My location", 50.1, 14.4))
+        assertEquals(50.1, app.hub.weatherSpot(null)!!.lat!!, 0.0)
+        shadowOf(manager).setLastKnownLocation(LocationManager.GPS_PROVIDER, android.location.Location(LocationManager.GPS_PROVIDER).apply { latitude = 49.12345; longitude = 15.98765; time = System.currentTimeMillis() })
+        assertEquals("newer, and only to a kilometre", Spot("My location", 49.12, 15.99), app.hub.weatherSpot(null))
     }
 
     @Test fun aHikeSendsThePlaceOnlyWhenAsked() {

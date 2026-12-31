@@ -42,7 +42,7 @@ class DeviceTest {
     @Test fun watchfaceForEachDevice() {
         for (d in Device.entries) for ((scheme, layers) in listOf(Schemes.dark to Layers(), Schemes.light to Layers(buildings = true, forest = true))) {
             val route = assets().fit(RouteBuilder.fit(Reference.route, d)).getValue(MapChoice.ROUTE)
-            val face = FaceBuilder(assets(), Java2D, JavaPen).build(d.id(167220001), "Sněžka loop", route, Reference.near, scheme, layers, map = MapChoice.ROUTE)
+            val face = FaceBuilder(assets(), Java2D, JavaPen).build(d.id(167220001), "Sněžka loop", route, Reference.near, scheme, layers, setup = Setup(Gps.PHONE), map = MapChoice.ROUTE)
             FacePacker.check(face)
             assertEquals("the file says what it is for", d, Device.madeFor(face))
             val open = unpack(face)
@@ -58,6 +58,19 @@ class DeviceTest {
             File(Reference.hike, "work").mkdirs()
             println(run(Reference.hike, "lua", "tests/test_compact.lua", dir.path, "${d.name.lowercase()}-${scheme.id}").trim())
         }
+    }
+
+    /** The only watch where the app offers both maps. */
+    @Test fun bothMapsOnTheWatch() {
+        val d = Device.WATCH_4
+        val route = assets().fit(RouteBuilder.fit(Reference.route, d)).getValue(MapChoice.BOTH)
+        val face = FaceBuilder(assets(), Java2D, JavaPen).build(d.id(167220001), "Sněžka loop", route, Reference.near, Schemes.dark, Layers(), setup = Setup(Gps.PHONE), map = MapChoice.BOTH)
+        println("face: both maps ${FacePacker.count(face)} files, ${route.tiles.mpp} m/px")
+        assertTrue(FacePacker.count(face) <= FaceSize.FILES)
+        val dir = File(Reference.build, "faces/watch_4-both").apply { deleteRecursively(); mkdirs() }
+        for ((name, content) in unpack(face).files) File(dir, name.removePrefix("lua/")).writeBytes(content)
+        File(Reference.hike, "work").mkdirs()
+        println(run(Reference.hike, "lua", "tests/test_compact.lua", dir.path, "watch_4-both").trim())
     }
 
     @Test fun plainLetters() {

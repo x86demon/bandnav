@@ -120,6 +120,8 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
     private var zooms by mutableStateOf(emptyMap<MapChoice, RouteModel>())
     /** The map direction was changed because the chosen one has too many pictures for the band. */
     var reduced by mutableStateOf(false); private set
+    /** Both maps were wanted, and there is room for one. */
+    var single by mutableStateOf(false); private set
     /** The pictures of the watchface for the chosen look, from which the file is packed. */
     private var drawn: Drawn? = null
     private var waiting: CompletableDeferred<Drawn>? = null
@@ -242,14 +244,16 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
                 if (changing) identify(route)
                 val closest = withContext(Dispatchers.Default) { RouteBuilder.build(route, map, wanted) }
                 val possible = withContext(Dispatchers.Default) { app.faceFiles.all.fit(closest) }
-                val choice = listOf(look.map, MapChoice.NORTH).firstOrNull { it in possible } ?: look.map
+                // On a watch two maps must not cost details.
+                val dear = !look.large && look.map == MapChoice.BOTH && possible[MapChoice.BOTH].let { b -> b == null || possible[MapChoice.ROUTE].let { it != null && it.tiles.mpp < b.tiles.mpp } }
+                val choice = listOfNotNull(look.map.takeIf { !dear }, MapChoice.ROUTE.takeIf { !look.large }, MapChoice.NORTH).firstOrNull { it in possible } ?: look.map
                 val model = possible[choice] ?: closest
                 near = map
                 val first = band == null || !hasMap
                 hasMap = cover != null && open.isEmpty()
                 band = withContext(Dispatchers.Default) { BandRoute(model, kmh) }.also { if (first) along = it.showcase }
                 zooms = possible
-                if (choice != look.map) { look = look.copy(map = choice); reduced = true }
+                if (choice != look.map) { look = look.copy(map = choice); reduced = choice == MapChoice.NORTH; single = dear && choice == MapChoice.ROUTE }
                 mark()
                 foods = withContext(Dispatchers.Default) { Places.toEat(model, map.pois) }
                 chains = withContext(Dispatchers.Default) { map.pois.mapNotNull { it.brand }.groupingBy { it }.eachCount().entries.sortedWith(compareBy({ -it.value }, { it.key })).take(12).map { it.key } }
@@ -305,6 +309,7 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
         if (gpx == null) return
         changing = true
         reduced = false
+        single = false
         pictureWork?.cancel()
         thumbWork?.cancel()
         buildWork?.cancel()
@@ -326,6 +331,7 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
         val zoomed = zooms[next.map]?.takeIf { it !== band?.route }
         if (next.map != before.map) {
             reduced = false
+            single = false
             if (zoomed != null) band = BandRoute(zoomed, kmh)
         }
         // The choices for the band are those of the next new route.
@@ -496,7 +502,8 @@ class Editor(private val app: BandNavApp, private val source: Source, private va
             val png = ByteArrayOutputStream().also { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
             val poster = AndroidRasteriser.bitmap(MapDrawing.poster(route, around, colours, used.layers, POSTER_W, POSTER_H, 3f), 0, 0, POSTER_W, POSTER_H)
             val wide = ByteArrayOutputStream().also { poster.compress(Bitmap.CompressFormat.PNG, 100, it); poster.recycle() }.toByteArray()
-            app.routes.save(route, file, number, title, used, FacePacker.rename(bytes, title), png, kmh, stored, wide)
+            val called = if (hasMap) weatherPlace(gpx!!).let { (lat, lon) -> placeName(around, lat, lon).orEmpty() } else null
+            app.routes.save(route, file, number, title, used, FacePacker.rename(bytes, title), png, kmh, stored, wide, called)
         }
         known = saved
         return Finished(saved, used.weather && weather && !stored)

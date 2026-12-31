@@ -148,5 +148,5 @@ fun run(dir: File, vararg command: String): String {
 
 fun assets(): FaceAssets {
     fun files(dir: String) = File(Reference.hike, dir).listFiles()!!.filter { it.isFile }.associate { it.name to it.readBytes() }
-    return FaceAssets(files("src"), mapOf(Base.DARK to files("icons/dark"), Base.LIGHT to files("icons/light")), files("src/compact"), files("src/letters"))
+    return FaceAssets(files("src"), mapOf(Base.DARK to files("icons/dark"), Base.LIGHT to files("icons/light")), files("src/compact"), files("src/letters"), mapOf(Base.DARK to files("icons/big/dark"), Base.LIGHT to files("icons/big/light")))
 }

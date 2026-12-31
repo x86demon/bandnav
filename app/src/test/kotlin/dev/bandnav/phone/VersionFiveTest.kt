@@ -88,8 +88,50 @@ class VersionFiveTest {
         val places = listOf(50.0 to 15.0, -33.0 to 151.0, 69.0 to 19.0, 40.0 to -120.0)
         val times = List(12) { 1_798_000_000L + it * 2_629_800 }
         val cases = places.flatMap { p -> times.map { Triple(it, p.first, p.second) } }
-        val suns = lua("local t = require('trip'); for _, c in ipairs { ${cases.joinToString { "{${it.first}, ${it.second}, ${it.third}}" }} } do print(t.sunset(c[1], c[2], c[3]) or 'none') end")
-        assertEquals(suns, cases.map { BandText.sunset(it.first, it.second, it.third)?.toString() ?: "none" })
+        val list = cases.joinToString { "{${it.first}, ${it.second}, ${it.third}}" }
+        val suns = lua("local t = require('trip'); for _, c in ipairs { $list } do local a, b, up = t.sun(c[1], c[2], c[3]); print(a or 'none', b or 'none', up and 'up' or '-') end")
+        assertEquals(suns, cases.map { c -> BandText.sun(c.first, c.second, c.third).let { "${it.rise ?: "none"}\t${it.set ?: "none"}\t${if (it.up) "up" else "-"}" } })
+        // The arrival at every hour of a day, and the daylight on the way.
+        val zone = java.time.ZoneId.systemDefault()
+        val hours = cases.flatMap { c -> List(24) { Triple(c.first + it * 3600L, c.second, c.third) } }.shuffled(kotlin.random.Random(1)).take(150)
+        val each = hours.joinToString { "{${it.first}, ${it.second}, ${it.third}}" }
+        val arrivals = lua("local t = require('trip'); for _, c in ipairs { $each } do local a, b, w, e = t.arrival(c[1] - 9000, c[1], c[2], c[3]); local l = {}; for _, s in ipairs(t.light(c[1] - 9000, c[1] + 90000, c[2], c[3])) do l[#l + 1] = s[1] .. '-' .. s[2] end; print(a, b, w and 1 or 0, e, table.concat(l, ' '), t.day(c[1], c[2], c[3]) and 1 or 0) end")
+        assertEquals("times in $zone", arrivals, hours.map { (t, lat, lon) ->
+            val a = BandText.arrival(t - 9000, t, lat, lon)
+            "${a.words}\t${a.short}\t${if (a.warning) 1 else 0}\t${a.end}\t${BandText.light(t - 9000, t + 90000, lat, lon).joinToString(" ") { "${it.first}-${it.second}" }}\t${if (BandText.night(t, lat, lon)) 0 else 1}"
+        })
+    }
+
+    @Test fun rainAsOnTheBand() {
+        val from = 1_798_700_400L
+        for (kinds in listOf("ccrrcc", "rrrrrr", "ssc", "cctrr", "cccccc", "ccccrr", "cl")) {
+            val forecast = Forecast(from, kinds.map { Sky(3, it) })
+            val table = "{ from = $from, ${kinds.map { "{ 3, '$it' }" }.joinToString()} }"
+            val theirs = lua("local w = require('weather'); local f = $table; local wet = w.wet(f, $from + 600, $from + 18000); print(w.words(f, wet, $from + 600, $from + 18000) or 'none'); for _, s in ipairs(wet) do print(s.from, s.to, s.kind) end")
+            val wet = BandText.wet(forecast, from + 600, from + 18000)
+            assertEquals(kinds, theirs, listOf(BandText.words(wet, from + 600, from + 18000) ?: "none") + wet.map { "${it.from}\t${it.to}\t${it.kind}" })
+        }
+    }
+
+    @Test fun airAndSunForTheWatch() {
+        val now = 1_798_704_000L
+        val air = Air.read("""{"current":{"time":$now,"us_aqi":56.4,"uv_index":0.35},"hourly":{"time":[$now,${now + 3600},${now + 86400}],"us_aqi":[56,null,120]}}""")!!
+        assertEquals(listOf(56, 0.35, mapOf(now to 56, now + 86400 to 120)), listOf(air.now, air.uv, air.hours))
+        for (bad in listOf("", "<html>", "[]")) assertNull(bad, Air.read(bad))
+        assertNull("nonsense is no air", Air.read("""{"current":{"us_aqi":9000,"uv_index":88}}""")!!.let { it.now ?: it.uv })
+        val plain = Weather(Provider.OPEN_METEO, Moment(now, 1.0), Day(0.0, 2.0), listOf(Moment(now + 3600, 1.0)), List(2) { Day(0.0, 2.0, 800) })
+        val w = plain.with(air, 50.0, 15.0, now)
+        assertEquals(listOf(56, 0.35, 56, 120, null), listOf(w.now.aqi, w.now.uv, w.today.aqi, w.days[0].aqi, w.days[1].aqi))
+        assertTrue("the sun of every day", (listOf(w.today) + w.days).withIndex().all { (i, d) -> d.sunrise!! / 86400 == now / 86400 + i && d.sunset!! > d.sunrise!! })
+        assertTrue("without the air too", plain.with(null, 50.0, 15.0, now).let { it.today.sunset != null && it.now.aqi == null })
+        assertEquals("Moderate", Air.name(56))
+    }
+
+    @Test fun thePlaceOfTheWeatherHasAName() {
+        fun poi(id: Long, kind: String, name: String?, lat: Double) = dev.bandnav.core.Poi(id, kind, name, null, lat, 15.0)
+        fun near(vararg p: dev.bandnav.core.Poi) = dev.bandnav.core.Near(emptyList(), emptyList(), p.toList())
+        assertEquals("Hut", placeName(near(poi(1, "peak", "Far peak", 50.03), poi(2, "alpine_hut", "Hut", 50.01), poi(3, "peak", null, 50.0), poi(4, "cafe", "Cafe", 50.0)), 50.0, 15.0))
+        assertNull("too far", placeName(near(poi(1, "station", "Station", 50.06)), 50.0, 15.0))
     }
 
     @Test fun weatherOfTheDrawnBandChangesLikeOnTheBand() {

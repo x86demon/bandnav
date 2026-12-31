@@ -34,6 +34,39 @@ function M.now(forecast, raw, t)
   return M.band(raw)
 end
 
+-- The hours with rain, snow or a storm on the way, joined where they touch: { { from, to, kind }, ... }. Not cut at the ends.
+local WET = { r = "Rain", s = "Snow", l = "Sleet", t = "Storm" }
+function M.wet(forecast, from, to)
+  local out = {}
+  if type(forecast) ~= "table" or type(forecast.from) ~= "number" then return out end
+  for i, e in ipairs(forecast) do
+    local kind = type(e) == "table" and WET[e[2]] and e[2]
+    local a = forecast.from + (i - 1) * 3600
+    if kind then
+      local last = out[#out]
+      if last and last.to == a then last.to = a + 3600; if kind == "t" then last.kind = "t" end
+      else out[#out + 1] = { from = a, to = a + 3600, kind = kind } end
+    end
+  end
+  for i = #out, 1, -1 do if out[i].to <= from or out[i].from >= to then table.remove(out, i) end end
+  return out
+end
+
+-- What to say about the next of them. An old forecast is not good enough for exact times.
+function M.words(forecast, wet, now, arrive)
+  local s = wet[1]
+  if not s then return nil end
+  local days = (now - forecast.from) // 86400
+  if days >= 1 then return days == 1 and "Old forecast: 1 day" or "Old forecast: " .. days .. " days" end
+  local name = WET[s.kind]
+  if s.from <= now then return name .. (s.to >= arrive and " all the way" or " until " .. os.date("%H:%M", s.to)) end
+  if s.to > arrive then return name .. " from " .. os.date("%H:%M", s.from) end
+  return name .. " " .. os.date("%H:%M", s.from) .. " - " .. os.date("%H:%M", s.to)
+end
+
+-- The letter of the picture: a clear sky has a moon at night.
+function M.picture(kind, night) return kind == "c" and night and "m" or kind end
+
 -- times: when you reach the next points, nearest first. An entry only where the sky changes, or the temperature by 2 degrees or more.
 function M.changes(forecast, times)
   local out, last_t, last_k = {}, nil, nil

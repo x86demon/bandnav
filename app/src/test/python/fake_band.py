@@ -1,8 +1,8 @@
-"""A pretend band on a local port: checks the login with its own cryptography, then takes a watchface. Modes: normal, installed, keeps, full, low, many, busy, slow, nospace, walk (shows the watchface already; every wish to show it again is "wake"), cut (as walk, but the link breaks with the first weather), pull (as walk, but the link breaks at once)."""
+"""A pretend band on a local port: checks the login with its own cryptography, then takes a watchface. Modes: normal, installed, keeps, full, low, many, busy, slow, nospace, walk (shows the watchface already; every wish to show it again is "wake"), cut (as walk, but the link breaks with the first weather), pull (as walk, but the link breaks at once). With old- in front it speaks the first version of the protocol, as a Redmi Watch 4; mute- is the same, but says no version."""
 import hmac, hashlib, os, socket, struct, sys, zlib
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
-SECRET = bytes(range(16)); mode = sys.argv[1]; ALL = [a.encode() for a in sys.argv[2:] or ['167000001']]; FACE = ALL[0]; WINDOW = 5; CHUNK = 4096 if mode == 'slow' else 1000; FREE = 1000 if mode in ('nospace', 'installed') else 9_500_000; RESUME = 1500 if mode == 'slow' else 0
+SECRET = bytes(range(16)); mode = sys.argv[1]; MUTE = mode.startswith('mute-'); OLD = MUTE or mode.startswith('old-'); mode = mode.split('-')[-1]; ALL = [a.encode() for a in sys.argv[2:] or ['167000001']]; FACE = ALL[0]; WINDOW = 5; CHUNK = 4096 if mode == 'slow' else 1000; FREE = 1000 if mode in ('nospace', 'installed') else 9_500_000; RESUME = 1500 if mode == 'slow' else 0
 def crc(d):
     c = 0
     for b in d:
@@ -31,6 +31,7 @@ def parse(d):
         if t & 7 == 0: r.append((t >> 3, nx()))
         elif t & 7 == 2: n = nx(); r.append((t >> 3, d[i:i+n])); i += n
         elif t & 7 == 5: r.append((t >> 3, d[i:i+4])); i += 4
+        elif t & 7 == 1: r.append((t >> 3, d[i:i+8])); i += 8
         else: raise SystemExit('bad field')
     return r
 one = lambda m, f: next(v for k, v in m if k == f)
@@ -38,7 +39,7 @@ h = lambda k, d: hmac.new(k, d, hashlib.sha256).digest()
 srv = socket.create_server(('127.0.0.1', 0)); print(srv.getsockname()[1], flush=True)
 c, _ = srv.accept(); f = c.makefile('rb')
 assert f.read(11) == bytes.fromhex('badcfe' '00' 'c0' '0300' '000000' 'ef')
-c.sendall(bytes.fromhex('badcfe' '00' '80' '0400' '000000' '02' 'ef'))
+if not MUTE: c.sendall(bytes.fromhex('badcfe' '00' '80' '0400' '000000' + ('01' if OLD else '02') + 'ef'))
 c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 f = c.makefile('rb', buffering=0)
 seq = 0; faces = [b'365'] + ([FACE] if mode in ('installed', 'keeps', 'walk', 'cut', 'pull') else []); keys = None; expect = 0; lost = [3, 300]; log = []
@@ -46,9 +47,13 @@ want = None; got = b''; count = 0; held = 0; sets = 0; shown = faces[-1]; places
 zz = lambda v: (v >> 1) ^ -(v & 1)
 def ctr(k, d):
     e = Cipher(algorithms.AES(k), modes.CTR(k)).encryptor(); return e.update(d) + e.finalize()
-def pkt(t, s, b): c.sendall(b'\xa5\xa5' + struct.pack('<BBHH', t, s, len(b), crc(b)) + b)
+def pkt(t, s, b):
+    if not OLD: c.sendall(b'\xa5\xa5' + struct.pack('<BBHH', t, s, len(b), crc(b)) + b)
 def reply(m, enc=True):
     global seq
+    if OLD:
+        if enc: m = AESCCM(keys[0:16], tag_length=4).encrypt(keys[32:36] + bytes(8), m, None)
+        c.sendall(b'\xba\xdc\xfe\x01\x80' + struct.pack('<HBBB', len(m) + 3, 2, seq & 255, 1 if enc else 2) + m + b'\xef'); seq += 1; return
     pkt(3, seq & 255, b'\x01' + (b'\x02' + ctr(keys[0:16], m) if enc else b'\x01' + m)); seq += 1
 def take(n):
     b = b''
@@ -59,19 +64,34 @@ def take(n):
         b += p
     return b
 one_forecast = lambda w: parse(one(w, 2))
+turn = 0
+def old_packet():
+    """As the new ones: channel, 1 for plain or 2 for encrypted, content. It is decrypted already."""
+    global expect, turn
+    head = take(7)
+    if len(head) < 7: return None
+    assert head[:3] == b'\xba\xdc\xfe' and head[4] == 0x80; n = struct.unpack('<H', head[5:])[0]; b = take(n + 1)
+    assert b[-1] == 0xef and b[0] == 2 and b[1] == expect & 255; expect += 1; kind, d = b[2], b[3:-1]
+    if head[3] == 2 and kind == 2: return b'\x01\x01' + d
+    assert kind == 1
+    if head[3] == 5: return b'\x02\x01' + AESCCM(keys[16:32], tag_length=4).decrypt(keys[36:40] + bytes(8), d, None)
+    assert head[3] == 2; turn += 1; assert struct.unpack('<H', d[:2])[0] == turn
+    return b'\x01\x02' + AESCCM(keys[16:32], tag_length=4).decrypt(keys[36:40] + bytes(4) + struct.pack('<I', turn), d[2:], None)
 while True:
-    head = take(8)
-    if len(head) < 8: break
-    t, s, n, k = struct.unpack('<BBHH', head[2:]); b = take(n); assert head[:2] == b'\xa5\xa5' and crc(b) == k
+    if OLD: t = s = 0; b = old_packet()
+    if OLD and b is None: break
+    head = b'' if OLD else take(8)
+    if not OLD and len(head) < 8: break
+    if not OLD: t, s, n, k = struct.unpack('<BBHH', head[2:]); b = take(n); assert head[:2] == b'\xa5\xa5' and crc(b) == k
     if t == 2:
         assert b[0] == 1 and n == 22
         pkt(2, 0, bytes.fromhex('02 01 0300 010000 02 0200 00fc 03 0200') + struct.pack('<H', WINDOW) + bytes.fromhex('04 0200 1027')); continue
-    if t != 3 or s != expect & 255: continue
-    if lost and expect == lost[0]: lost.pop(0); held = 0; pkt(0, s, b''); continue  # pretends that it did not arrive
-    expect += 1
+    if not OLD and (t != 3 or s != expect & 255): continue
+    if not OLD and lost and expect == lost[0]: lost.pop(0); held = 0; pkt(0, s, b''); continue  # pretends that it did not arrive
+    if not OLD: expect += 1
     if b[0] == 2:
         assert b[1] == 1 and want
-        total, i = struct.unpack('<HH', b[2:6]); assert i == count + 1 and len(b) <= CHUNK; count = i; got += b[6:]; held += 1
+        total, i = struct.unpack('<HH', b[2:6]); assert i == count + 1 and len(b) <= CHUNK + 2 * OLD; count = i; got += b[6:]; held += 1
         if held == WINDOW or i == total: pkt(1, s, b''); held = 0
         if i == total:
             assert zlib.crc32(got[:-4]) == struct.unpack('<I', got[-4:])[0]
@@ -80,7 +100,7 @@ while True:
             assert len(whole) == want[1] and (RESUME or hashlib.md5(whole).digest() == want[0]); faces.append(FACE); log.append('face %d' % len(whole))
         continue
     pkt(1, s, b'')
-    m = parse(ctr(keys[16:32], b[2:]) if b[1] == 2 else b[2:]); ty, su = one(m, 1), one(m, 2)
+    m = parse(ctr(keys[16:32], b[2:]) if b[1] == 2 and not OLD else b[2:]); ty, su = one(m, 1), one(m, 2)
     if (ty, su) == (1, 26):
         mine = one(parse(one(parse(one(m, 3)), 30)), 1); theirs = os.urandom(16); key = h(mine + theirs, SECRET)
         a = h(key, b'miwear-auth\x01'); keys = a + h(key, a + b'miwear-auth\x02')
@@ -132,5 +152,7 @@ while True:
         else:
             e = [parse(v) for k, v in parse(one(parse(one(w, 2)), 2))]; r = [parse(one(x, 3)) for x in e]
             log.append(('days' if su == 1 else 'hours') + ''.join(' %d' % zz(one(x, 2)) for x in r))
+    elif (ty, su) == (16, 2):
+        g = parse(one(parse(one(m, 18)), 3)); assert one(g, 1) > 1_600_000_000; log.append('here %.4f %.4f' % (struct.unpack('<d', one(g, 3))[0], struct.unpack('<d', one(g, 2))[0]))
     else: log.append('unknown %d/%d' % (ty, su))
 print('; '.join(log))

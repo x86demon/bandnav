@@ -46,10 +46,19 @@ open(real, { stamp = "79", map = "north", gps = "screen", vibration = false }); 
 for _, junk in ipairs { "", "77", "77 up down left", "\0\0\0", ("9"):rep(4000) } do open(real, { stamp = "77" }, { [FILE] = junk }); screens(4); ok(M.texts():find("Follows route"), "damaged file") end
 package.preload.setup = nil
 
--- One map only: no Map button, two larger ones.
+-- The compass is a button too: it turns the map, and no other place on the map does.
+open(real, { stamp = "77" }); at(real, 1500)
+do
+  local function corner() for _, w in ipairs(M.widgets) do if w.tap and M.visible(w) and w.p.w == 102 then return w end end end
+  ok(corner() and M.find("^z%d"), "a button at the compass"); corner().tap()
+  ok(M.find("^zn") and M.find("^t%d") and M.files[FILE]:find(" north "), "north up, and kept"); M.dump("compass_north_" .. look)
+  corner().tap(); ok(M.find("^z%d") and M.files[FILE]:find(" route "), "back again"); screens(1); ok(not corner(), "only on the map")
+end
+-- One map only: the Map button is pale and does nothing, and the compass is no button.
 for _, c in ipairs { { "route", copy { north = false } }, { "north", copy { plan = {}, turned = {} } } } do
   open(c[2], { stamp = "1", map = c[1] == "route" and "north" or "route" }); at(c[2], 6800); ok(M.find(c[1] == "route" and "^[uvw]%d" or "^t%d"), "only " .. c[1]); screens(4)
-  ok(not button("Map") and button("GPS") and button("GPS").p.h == 150, "only " .. c[1] .. ": two large buttons"); M.dump("settings_" .. c[1] .. "_" .. look)
+  ok(M.texts():find("Map") and not button("Map") and M.find(c[1] == "route" and "^da" or "^dn") and button("GPS") and button("GPS").p.h == 115, "only " .. c[1] .. ": the first one is pale");
+  for _, w in ipairs(M.widgets) do ok(not (w.tap and w.p.w == 102), "no button at the compass") end M.dump("settings_" .. c[1] .. "_" .. look)
 end
 -- Screens left out in the app.
 open(real, { stamp = "1", screens = { overview = false, ahead = false, trip = true, settings = false } }); at(real, 1500)
@@ -107,7 +116,7 @@ for _, map in ipairs { real, copy { plan = {}, turned = {} } } do
         if p.src == "b" .. m[3] .. ".png" and math.abs(168 + e * math.cos(a) - n * math.sin(a) - p.x - 25) < 3 and math.abs(my - e * math.sin(a) - n * math.cos(a) - p.y - 25) < 3 then hit = true end
       end
       ok(hit, "a place stands where it belongs, side " .. up); ok(p.x >= -1 and p.x <= 287 and p.y >= 95 and p.y + 50 <= 431, "not cut")
-      ok(not (facing() and p.x + 25 > 250 and p.y + 25 < 174), "not under the north sign")
+      ok(not (p.x + 25 > 225 and p.y + 25 < 166), "not under the sign and the compass")
     end
   end
   ok(seen > 100, "places were seen: " .. seen); if map == real then local k = 0; for _ in pairs(sides) do k = k + 1 end; ok(k >= 2, "on several sides: " .. k) end

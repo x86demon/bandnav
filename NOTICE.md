@@ -11,6 +11,7 @@ BandNav, licensed under the GNU Affero General Public License, version 3.0. See 
 | Weather | [Open-Meteo.com](https://open-meteo.com) | CC BY 4.0 |
 | Weather, with your own key | OpenWeather, WeatherAPI.com | terms of each service |
 | Place names in the weather search | Open-Meteo.com, from GeoNames | CC BY 4.0 |
+| Air quality and UV | [Copernicus Atmosphere Monitoring Service](https://atmosphere.copernicus.eu), through [Open-Meteo.com](https://open-meteo.com) | CC BY 4.0 |
 | Heights of the example routes | [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) by Mapzen, with data of NASA SRTM and others | see their attribution page |
 
 The example routes in `demo/routes` follow marked trails and streets of OpenStreetMap and are available under the ODbL 1.0.

@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-enum class Screen { ROUTES, NEW, REGIONS, BROWSE, SETTINGS, ABOUT, HIKE, JOIN }
+enum class Screen { ROUTES, NEW, REGIONS, BROWSE, SETTINGS, ABOUT, HIKE, JOIN, DEVICES, START }
 
 /** The last invitation, until its hike starts or a day is over: the start can be closed, and the group still waits. */
 class KeptInvite(context: Context) {

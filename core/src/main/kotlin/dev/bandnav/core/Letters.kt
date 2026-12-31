@@ -66,47 +66,107 @@ public object Rle {
     private const val COLOURS = 256
 }
 
+/**
+ * Small pictures side by side in a few files, for a device that takes only so many files. letters.lua shows a part of one.
+ * A file is not much larger in memory than a tile of the map, because the device unpacks all of it.
+ */
+internal object Sheets {
+    /** Larger ones stay alone: only one of them is seen at a time. */
+    private const val LARGE = 128 * 128
+    private const val PIXELS = 56_000
+    private const val WIDTH = 1_800 // the format has 11 bits for it
+
+    /** Which pictures stand together: letters of one size and colour, icons of one kind. */
+    private fun group(name: String) = when {
+        name.startsWith("word") -> "word"
+        name[0].isDigit() -> name.substringBeforeLast('_')
+        name[0] in "ic" -> "i"
+        name[0] in "sd" -> "s"
+        else -> name.substring(0, 1)
+    }
+
+    fun files(pictures: Map<String, Picture>): Map<String, ByteArray> {
+        val out = LinkedHashMap<String, ByteArray>()
+        val at = ArrayList<String>()
+        var n = 0
+        val (small, large) = pictures.entries.partition { it.value.w * it.value.h < LARGE }
+        for ((name, p) in large) out["$name.rle"] = Rle.encode(p)
+        // Words of one height together, so that no space is lost.
+        for (all in small.groupBy { group(it.key).let { g -> if (g == "word") g + it.value.h else g } }.values) {
+            var rest = all
+            while (rest.isNotEmpty()) {
+                val h = rest.maxOf { it.value.h }
+                var w = 0
+                val now = rest.takeWhile { w += it.value.w; w == it.value.w || w <= WIDTH && w * h <= PIXELS }
+                val full = now.sumOf { it.value.w }
+                val sheet = IntArray(full * h)
+                var x = 0
+                n++
+                for ((name, p) in now) {
+                    for (y in 0 until p.h) p.argb.copyInto(sheet, y * full + x, y * p.w, (y + 1) * p.w)
+                    at += "[\"$name\"] = { $n, $x, ${p.w}, ${p.h} }"
+                    x += p.w
+                }
+                out["s$n.rle"] = Rle.encode(Picture(full, h, sheet))
+                rest = rest.drop(now.size)
+            }
+        }
+        out["sheets.lua"] = at.joinToString("", "return {\n", "}\n") { "  $it,\n" }.toByteArray()
+        return out
+    }
+}
+
 /** The letters of a device that cannot write, as pictures. letters.lua puts them together. */
 internal object Letters {
     private const val NUMBERS = "0123456789.:%/-kmh"
+    /** Letters of a distance. */
+    private const val FAR = "0123456789.km"
     private val ALL = (33..126).map { it.toChar() }.filter { it !in "#$<=>@[\\]^_`{|}~" }.joinToString("")
-    private val SIZES = listOf(20, 24, 28, 48)
+    /** Stands for the sign of a degree, which has two bytes in a script. */
+    private val DEGREE = 127.toChar()
+    private val SIZES = listOf(20, 24, 28, 38, 48)
 
     /** Words that never change: size, which of the colours, and the words. A * stands for each trail. */
     private val WORDS = listOf(
-        Triple(20, "muted", "Straight on|Turn left|Turn right|Slightly left|Slightly right|Turn back|Finish|then|back to the trail|climb left|battery|average|No marks|Red trail|Blue trail|Green trail|Yellow trail|Black trail|Turn|Top|Hut|Peak|Pass|Viewpoint|Waterfall|Spring|Shelter|km|m|km/h|%"),
+        Triple(20, "faint", "Map|GPS"),
+        Triple(28, "faint", "Follows route|North up|From phone"),
+        Triple(28, "text", "Follows route|North up|From phone|Always on|Screen on|On|Off"),
+        Triple(20, "muted", "Finish|back to the trail|climb left|descent left|height|battery|average|walked|Vibration|Tap here for the map|No marks|Red trail|Blue trail|Green trail|Yellow trail|Black trail|Turn|Top|Hut|Peak|Pass|Viewpoint|Waterfall|Spring|Shelter"),
         Triple(24, "muted", "Straight on|Turn left|Turn right|Slightly left|Slightly right|Turn back|Finish|then|Arrive"),
-        Triple(24, "text", "for the phone|start a hike|Viewpoint|Waterfall|Spring|Shelter|here|Open the map|Straight on|Turn left|Turn right|Slightly left|Slightly right|Turn back|Finish|Red trail|Blue trail|Green trail|Yellow trail|Black trail|No marks"),
+        Triple(24, "text", "Viewpoint|Waterfall|Spring|Shelter|here|Open the map|Straight on|Turn left|Turn right|Slightly left|Slightly right|Turn back|Finish|Red trail|Blue trail|Green trail|Yellow trail|Black trail|No marks"),
         Triple(28, "text", "Red trail|Blue trail|Green trail|Yellow trail|Black trail|No marks"),
-        Triple(28, "alert", "Off route|Phone GPS off|Waiting|Phone lost|Route is far"),
+        Triple(28, "alert", "Off route"),
         Triple(24, "alert", "Test version|Stopped last time|Map error"),
         Triple(20, "unit", "km|m|km/h|%"),
     )
 
-    fun files(theme: Theme, pen: Pen): Map<String, ByteArray> {
-        val files = LinkedHashMap<String, ByteArray>()
-        val base = listOf("text" to theme.text, "muted" to theme.muted, "alert" to theme.alert, "unit" to theme.unit)
+    /** The pictures by name, and the script glyphs.lua. */
+    fun make(theme: Theme, pen: Pen): Pair<Map<String, Picture>, ByteArray> {
+        val files = LinkedHashMap<String, Picture>()
+        val base = listOf("text" to theme.text, "muted" to theme.muted, "alert" to theme.alert, "unit" to theme.unit, "faint" to theme.faint)
         val trails = theme.trails.map { it.key.key to it.value }
         val colours = (base + trails).map { it.second }.distinct()
         fun number(c: Int) = colours.indexOf(c) + 1
-        fun picture(text: String, size: Int, colour: Int, w: Int) = Rle.encode(pen.write(text, size, colour, w, size * 4 / 3 + 2, size * 11 / 10))
-        fun advance(text: String, size: Int) = Math.round(pen.width(text, size))
+        fun picture(text: String, size: Int, colour: Int, w: Int) = pen.write(shown(text), size, colour, w, size * 4 / 3 + 2, size * 11 / 10)
+        fun advance(text: String, size: Int) = Math.round(pen.width(shown(text), size))
 
         val sets = linkedMapOf<Pair<Int, Int>, String>()
         fun add(size: Int, colour: Int, letters: String) { sets.merge(size to colour, letters) { a, b -> (a + b).toSet().joinToString("") } }
-        add(24, theme.text, ALL)
-        add(20, theme.muted, ALL)
-        for (c in listOf(theme.text, theme.muted)) { add(28, c, NUMBERS); add(48, c, NUMBERS); add(24, c, NUMBERS) }
-        add(24, theme.alert, NUMBERS)
+        // The letters of one size and colour share a file. A letter that is missing here has another colour.
+        add(24, theme.text, ALL); add(24, theme.muted, "$FAR:-h"); add(24, theme.alert, ALL)
+        add(20, theme.muted, "$ALL$DEGREE"); add(20, theme.alert, ALL)
+        add(28, theme.text, NUMBERS); add(28, theme.muted, FAR)
+        add(38, theme.text, "0123456789-$DEGREE")
+        add(48, theme.text, "$FAR:-"); add(48, theme.muted, FAR)
         for ((key, letters) in sets) for (c in letters) {
             val (size, colour) = key
-            files["${size}_${number(colour)}_${c.code}.rle"] = picture("$c", size, colour, advance("$c", size) + 2)
+            files["${size}_${number(colour)}_${c.code}"] = picture("$c", size, colour, advance("$c", size) + 2)
         }
         val words = ArrayList<String>()
         fun word(text: String, size: Int, colour: Int) {
             val w = advance(text, size)
             words += "[\"${size}_${number(colour)}_$text\"] = { ${words.size}, $w }"
-            files["word${words.size - 1}.rle"] = picture(text, size, colour, w + 2)
+            files["word${words.size - 1}"] = picture(text, size, colour, w + 2)
         }
         for ((size, colour, all) in WORDS) for (text in all.split('|')) word(text, size, base.toMap().getValue(colour))
         for ((name, colour) in trails) word(if (name == "none") "No marks" else name.replaceFirstChar { it.uppercase() } + " trail", 20, colour)
@@ -114,13 +174,14 @@ internal object Letters {
             "sizes = { ${SIZES.joinToString()} }", "main = \"24_${number(theme.text)}\"",
             "theme = { bg = \"${hex(theme.bg)}\", text = \"${hex(theme.text)}\", muted = \"${hex(theme.muted)}\", alert = \"${hex(theme.alert)}\", card = \"${hex(theme.card)}\" }",
             "colours = { ${colours.joinToString { "[\"${hex(it)}\"] = ${number(it)}" }} }",
-            "wide = { ${SIZES.joinToString { s -> "[$s] = { ${ALL.map { c -> "[${c.code}] = ${advance("$c", s)}" }.joinToString()} }" }} }",
+            "wide = { ${SIZES.joinToString { s -> "[$s] = { ${(ALL + DEGREE).map { c -> "[${c.code}] = ${advance("$c", s)}" }.joinToString()} }" }} }",
             "has = { ${sets.entries.joinToString { (k, v) -> "[\"${k.first}_${number(k.second)}\"] = ${TrailmapLua.quoted(v)}" }} }",
             "words = { ${words.joinToString()} }",
         )
-        files["glyphs.lua"] = lua.joinToString("", "return {\n", "}\n") { "  $it,\n" }.toByteArray()
-        return files
+        return files to lua.joinToString("", "return {\n", "}\n") { "  $it,\n" }.toByteArray()
     }
+
+    private fun shown(text: String) = text.replace(DEGREE, '°')
 
     /** The same text in plain Latin letters: "Luční bouda" becomes "Lucni bouda". Works on a whole script, where such letters are only in names. */
     fun plain(text: String): String {

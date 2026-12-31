@@ -31,6 +31,14 @@ object Place {
         throw Unknown("The phone does not know its place now. Try again outside, or $instead.")
     }
 
+    /** The newest place the phone already knows, without a search. Null when there is none, or it is not allowed now. */
+    @SuppressLint("MissingPermission")
+    fun last(context: Context, maxAge: Long = 24 * 3600_000L): Location? {
+        val manager = context.getSystemService(LocationManager::class.java)
+        return listOf(LocationManager.FUSED_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
+            .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }.filter { System.currentTimeMillis() - it.time < maxAge }.maxByOrNull { it.time }
+    }
+
     @SuppressLint("MissingPermission")
     private suspend fun ask(context: Context, manager: LocationManager, provider: String): Location? = suspendCancellableCoroutine { answer ->
         val signal = CancellationSignal()

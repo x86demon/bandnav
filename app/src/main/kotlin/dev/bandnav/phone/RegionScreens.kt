@@ -86,7 +86,7 @@ fun JobProgress(job: Job, regions: Regions) = Column(verticalArrangement = Arran
 }
 
 @Composable
-fun RegionsScreen(regions: Regions, installed: List<Installed>, jobs: Map<String, Job>, go: (Screen) -> Unit, browse: () -> Unit) {
+fun RegionsScreen(regions: Regions, installed: List<Installed>, jobs: Map<String, Job>, back: () -> Unit, browse: () -> Unit) {
     val scope = rememberCoroutineScope()
     var update by remember { mutableStateOf<Region?>(null) }
     var deleting by remember { mutableStateOf<Installed?>(null) }
@@ -123,14 +123,14 @@ fun RegionsScreen(regions: Regions, installed: List<Installed>, jobs: Map<String
     }
     val allow = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { yes -> if (yes) look() else problem = Place.REFUSED }
     Box(Modifier.fillMaxSize().background(hues.ground)) { Column(Modifier.fillMaxSize()) {
-        PageTitle("Maps") { SoftIcon(Icons.target, if (looking) "Looking for your region" else "Use my location") {
+        TopBar("Maps", back) { SoftIcon(Icons.target, if (looking) "Looking for your region" else "Use my location") {
             if (context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) look() else why = true
         } }
         // Above the list: a line put into it could stay hidden over the first card.
         val line = Modifier.padding(start = 24.dp, end = 24.dp, top = 20.dp).semantics { liveRegion = LiveRegionMode.Polite }
         problem?.let { Note(Icons.warning, it, hues.alert, line) }
         here?.let { Note(Icons.check, it, hues.tint, line) }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 128.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 40.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(jobs.values.toList(), { "job " + it.id }) { Card(Modifier.animateItem()) { JobProgress(it, regions) } }
             if (installed.isEmpty() && jobs.isEmpty()) item {
                 Column(Modifier.fillMaxWidth().padding(20.dp, 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -168,11 +168,10 @@ fun RegionsScreen(regions: Regions, installed: List<Installed>, jobs: Map<String
                     }
                 }
             }
-            if (installed.isNotEmpty()) item { Note(Icons.info, "Maps use ${megabytes(installed.sumOf { it.bytes })}. You need them only to make or change a watchface.", modifier = Modifier.padding(8.dp)) }
+            item("find") { MainButton("Find a map", Icons.search, Modifier.fillMaxWidth(), action = browse) }
+            if (installed.isNotEmpty()) item("size") { Note(Icons.info, "Maps use ${megabytes(installed.sumOf { it.bytes })}. You need them only to make or change a route.", modifier = Modifier.padding(8.dp)) }
         }
-    }
-        MainBar(Screen.REGIONS, go, Icons.search, "Find", "Find a region", browse)
-    }
+    } }
     if (why) AlertDialog(
         { why = false },
         confirmButton = { TextButton({ why = false; allow.launch(Manifest.permission.ACCESS_COARSE_LOCATION) }) { Text("Go on", style = Type.strong) } },
@@ -225,19 +224,23 @@ fun AskFor(region: Region, regions: Regions, close: () -> Unit) {
 /** Asks before downloading: what, how large, and over which network. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MapSheet(wanted: List<Region>, missing: Missing, regions: Regions, close: () -> Unit, retry: () -> Unit, load: (Boolean) -> Unit, more: @Composable () -> Unit = {}) {
+fun MapSheet(wanted: List<Region>, missing: Missing, regions: Regions, close: () -> Unit, retry: () -> Unit, load: (Boolean) -> Unit, end: @Composable () -> Unit = {}) {
     val h = hues
     val bytes = missing.bytes
     val mobile = remember(missing) { regions.onMobileData() }
     val noRoom = remember(missing) { bytes?.let(regions::noRoom) }
+    var more by rememberSaveable { mutableStateOf(false) }
     val memory = LocalContext.current.getSystemService(ActivityManager::class.java).largeMemoryClass
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = h.card, shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(24.dp, 0.dp, 24.dp, 16.dp), Arrangement.spacedBy(14.dp)) {
-            Text(if (wanted.size == 1) "Download this map?" else "Download these maps?", style = Type.title)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (wanted.size == 1) "Download the map?" else "Download the maps?", Modifier.weight(1f), style = Type.title)
+                RoundIcon(Icons.info, "What is downloaded", if (more) h.tint else h.muted) { more = !more }
+            }
             for (r in wanted) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(h.ground).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(r.name, style = Type.strong)
-                    r.local?.let { Text(it, color = h.muted, style = Type.small) }
+                    Text("A few minutes", color = h.muted, style = Type.small)
                 }
                 val size = missing.remotes[r.id]?.bytes
                 if (size != null) Text(megabytes(size), style = Type.heading)
@@ -247,14 +250,16 @@ fun MapSheet(wanted: List<Region>, missing: Missing, regions: Regions, close: ()
             noRoom?.let { Note(Icons.warning, it, h.alert) }
             if (missing.remotes.values.any { it.bytes / 1_000_000 > memory * 0.8 }) Note(Icons.warning, "This is a large region. Preparing it may need more memory than this phone gives to an app.", h.alert)
             if (mobile && bytes != null) Note(Icons.warning, "You are on mobile data. This download can be expensive.", h.alert)
-            Note(Icons.phone, "BandNav keeps only what it can draw, and names of places, about a third of the size. This takes a few minutes.")
-            Note(Icons.info, "The map server sees which region you download, never your route.")
+            if (more) {
+                Note(Icons.phone, "BandNav keeps only what it can draw, and names of places, about a third of the size.")
+                Note(Icons.info, "The map server sees which region you download, never your route.")
+            }
             if (missing.problem != null) MainButton("Try again", Icons.refresh, Modifier.fillMaxWidth(), action = retry)
             else if (mobile && bytes != null && noRoom == null) {
                 MainButton("Download on Wi-Fi later", Icons.download, Modifier.fillMaxWidth()) { load(false) }
                 QuietButton("Use mobile data, ${megabytes(bytes)}", modifier = Modifier.fillMaxWidth()) { load(true) }
             } else MainButton(if (bytes == null) "Asking for the size" else "Download ${megabytes(bytes)}", if (bytes == null) null else Icons.download, Modifier.fillMaxWidth(), enabled = bytes != null && noRoom == null) { load(false) }
-            more()
+            end()
         }
     }
 }

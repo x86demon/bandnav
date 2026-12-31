@@ -23,12 +23,12 @@ enum class Provider(val title: String, val credit: String) {
 /** Weather at one time, in seconds. Degrees Celsius, km/h, percent. What the source does not give is null. code is one of OpenWeatherMap. */
 class Moment(
     val time: Long, val temp: Double, val feels: Double? = null, val code: Int? = null, val humidity: Int? = null, val wind: Double? = null, val direction: Int? = null,
-    val rain: Int? = null, val uv: Double? = null, val dew: Double? = null, val pressure: Double? = null, val cloud: Int? = null,
+    val rain: Int? = null, val uv: Double? = null, val dew: Double? = null, val pressure: Double? = null, val cloud: Int? = null, val aqi: Int? = null,
 )
 
 class Day(
     val low: Double, val high: Double, val code: Int? = null, val rain: Int? = null, val wind: Double? = null, val direction: Int? = null,
-    val uv: Double? = null, val sunrise: Long? = null, val sunset: Long? = null,
+    val uv: Double? = null, val sunrise: Long? = null, val sunset: Long? = null, val aqi: Int? = null,
 )
 
 /** hours are one for each hour, from the next full one, because the band tells their time by their place in the list. days begin with tomorrow. */

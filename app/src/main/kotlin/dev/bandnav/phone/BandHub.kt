@@ -8,6 +8,7 @@ import android.os.VibrationEffect
 import android.os.VibratorManager
 import android.util.Log
 import androidx.core.content.edit
+import dev.bandnav.core.Device
 import dev.bandnav.core.Follower
 import dev.bandnav.core.GpxException
 import dev.bandnav.core.GpxReader
@@ -50,12 +51,20 @@ enum class Connection { OFF, CONNECTING, ON, AWAY }
 /**
  * choose: the bands to choose from before anything can start. route: the one the band shows now. next: where it goes, in words.
  * taken: another app pulls the band away each time.
+ * to: the device of the present connection, also while it is only tried.
  * walk: the hike that was started, with or without the band. placed: when the band got a place last, in milliseconds.
  */
 data class BandState(
     val connection: Connection = Connection.OFF, val facts: BandFacts? = null, val problem: String? = null, val choose: List<Band> = emptyList(),
-    val alerts: Boolean = false, val route: Int? = null, val next: String? = null, val placed: Long? = null, val walk: Walk? = null, val taken: Boolean = false,
+    val alerts: Boolean = false, val route: Int? = null, val next: String? = null, val placed: Long? = null, val walk: Walk? = null, val taken: Boolean = false, val to: Band? = null,
+    val help: Help? = null,
 )
+
+/** What became of the place that helps the GPS of a watch. */
+enum class Help(val text: String) { BUSY("Sending…"), DONE("The watch has your position"), NO_PLACE("The phone has no exact position. Try outside."), FAILED("Not sent. Try again.") }
+
+/** Its GPS starts sooner when the phone tells where it is. */
+val Device.takesHelp get() = this == Device.WATCH_4
 
 /** A hike on one of the routes. broadcast: the band gets the place of the phone. party: the friends on the same hike. */
 data class Walk(val number: Int, val broadcast: Boolean, val place: Spotted? = null, val step: Follower.Step? = null, val demo: DemoWalk? = null, val kmh: Int = DemoWalk.SPEEDS[1], val party: Party? = null)
@@ -85,6 +94,7 @@ class BandHub(private val app: BandNavApp) {
     private val guide = Guide(app, { app.settings.refresh }, ::step, ::place) { pulse.trySend(Unit) }
     private var leaving: Work? = null
     private var placing: Work? = null
+    private var helping: Work? = null
     private var lastPlace: Triple<PhonePlace, Location, Long>? = null
     private var placeSent = 0L
     private var sentFrom: Location? = null
@@ -94,6 +104,8 @@ class BandHub(private val app: BandNavApp) {
     private var starting: Work? = null
     private var picked = false
     private var sky: Pair<Weather, String>? = null
+    /** The weather the band got by itself, for the card. */
+    val told = MutableStateFlow<Report?>(null)
     private var team: Team? = null
     private var missing = Absent()
     private var telling: Work? = null
@@ -130,7 +142,7 @@ class BandHub(private val app: BandNavApp) {
                 withContext(Dispatchers.IO) {
                     if (open?.band?.address != band.address) cut()
                     val now = open ?: run {
-                        val secret = app.bandKey.read(band) ?: throw BandRefused(if (app.bandKey.has(band)) "The key of the band cannot be read. Enter it again in Settings." else "BandNav has no key for ${band.name}. Enter it in Settings, under Band or watch.")
+                        val secret = app.bandKey.read(band) ?: throw BandRefused(if (app.bandKey.has(band)) "The key of the band cannot be read. Enter it again in Devices." else "BandNav has no key for ${band.name}. Enter it in Devices.")
                         val (socket, connect) = app.bands.socket(band)
                         trying = socket
                         try {
@@ -140,6 +152,7 @@ class BandHub(private val app: BandNavApp) {
                             heard = SystemClock.uptimeMillis()
                             val link = BandLink(socket.input, socket.output, secret, { scope.launch { if (open?.socket === socket) cut() } }) { heard = SystemClock.uptimeMillis() }
                             link.login()
+                            Log.i("BandNav", "logged in, packets of version ${link.version}")
                             app.bandKey.adopt(band)
                             ensureActive()
                             Open(band, socket, link).also { open = it }
@@ -197,12 +210,12 @@ class BandHub(private val app: BandNavApp) {
             val route = state.value.walk?.let { app.routes.find(it.number) }?.look?.device
             // For a hike the device its watchface is made for, when there is one.
             val all = paired.filter { it.device == route }.ifEmpty { paired }
-            all.find { it.address == state.value.facts?.address } ?: all.singleOrNull() ?: return shown.update { it.copy(choose = all, problem = if (all.isEmpty()) NO_BAND else null) }
+            all.find { it.address == state.value.facts?.address } ?: all.singleOrNull() ?: all.singleOrNull(app.bandKey::has) ?: return shown.update { it.copy(choose = all, problem = if (all.isEmpty()) NO_BAND else null) }
         } catch (e: SecurityException) {
             return shown.update { it.copy(problem = NO_PERMISSION) }
         }
         this.band = band
-        shown.update { it.copy(connection = Connection.CONNECTING, problem = null, choose = emptyList(), alerts = guide.allowed(), taken = false) }
+        shown.update { it.copy(connection = Connection.CONNECTING, problem = null, choose = emptyList(), alerts = guide.allowed(), taken = false, to = band) }
         link = scope.launch {
             var once = false
             var tries = 0
@@ -219,6 +232,7 @@ class BandHub(private val app: BandNavApp) {
                     if (pulled == 0) tries = 0
                     away = 0
                     shown.update { it.copy(connection = Connection.ON) }
+                    helpGps()
                     calm = launch { delay(CALM); tries = 0; pulled = 0; shown.update { it.copy(taken = false) } }
                     if (late != 0L && SystemClock.elapsedRealtime() - late < LATE) state.value.route?.let { wake(it) }
                     stay(band)
@@ -241,6 +255,25 @@ class BandHub(private val app: BandNavApp) {
             }
         }
     }
+
+    /** Tells a watch where it is, so that its own GPS starts sooner. A wrong place would do harm, so it must be new and exact. */
+    fun helpGps() {
+        val band = current?.takeIf { it.device?.takesHelp == true && state.value.connection == Connection.ON } ?: return
+        if (helping?.isActive == true) return
+        shown.update { it.copy(help = Help.BUSY) }
+        helping = link?.let { scope.launch(it) {
+            val place = try { Place.find(app, HELP_AGE) } catch (e: Place.Unknown) { null }?.takeIf { l -> l.hasAccuracy() && l.accuracy <= HELP_M }
+            val end = if (place == null) Help.NO_PLACE else try {
+                awake { use(band) { link -> link.here(place.latitude, place.longitude, System.currentTimeMillis() / 1000) } }
+                Help.DONE
+            } catch (e: IOException) { Help.FAILED }
+            Log.i("BandNav", "help for the GPS of the watch: $end")
+            shown.update { s -> s.copy(help = end) }
+        } }
+    }
+
+    /** Lets go of the band and returns when that is done, so that another one can be connected. */
+    suspend fun free() { disconnect(); leaving?.join() }
 
     fun disconnect() {
         if (link?.isActive != true) return shown.update { it.copy(choose = emptyList(), problem = null) }
@@ -277,6 +310,7 @@ class BandHub(private val app: BandNavApp) {
             guide.follow(number, withContext(Dispatchers.IO) { runCatching { app.routes.face(route).readBytes() }.getOrNull() }, hike = true)
             if (demo) play()
             if (state.value.connection == Connection.ON) {
+                helpGps()
                 if (stale) current?.let { try { awake { stopPlaces(it) } } catch (e: IOException) { /* done when the link is back */ } }
                 pick(number)
             }
@@ -521,7 +555,7 @@ class BandHub(private val app: BandNavApp) {
         lastPlace = null
         if (state.value.placed != null || alone && missing.any) stale = true
         if (alone) missing.cleared() else missing.doubt()
-        shown.update { it.copy(connection = Connection.OFF, problem = problem, route = null, next = if (alone) null else it.next, placed = null, taken = false) }
+        shown.update { it.copy(connection = Connection.OFF, problem = problem, route = null, next = if (alone) null else it.next, placed = null, taken = false, to = null, help = null) }
     }
 
     /** Returns when the link is gone. */
@@ -546,20 +580,28 @@ class BandHub(private val app: BandNavApp) {
         }
     }
 
-    /** For the route on the band, or the place on the weather card. The own place is not looked up in the background. */
+    /** For the route on the band, or the place on the weather card. */
     private suspend fun freshWeather(): Boolean {
-        val route = state.value.route?.let(app.routes::find)
-        val spot = try {
-            if (route != null) withContext(Dispatchers.IO) { weatherPlace(app.routes.gpx(route.number).inputStream().use(GpxReader::read)) }.let { (lat, lon) -> Spot(route.name, lat, lon) }
-            else app.getSharedPreferences("weather", Context.MODE_PRIVATE).getString("spot", null)?.let { json.decodeFromString<Spot>(it) }
-        } catch (e: GpxException) { null } catch (e: IOException) { null } catch (e: IllegalArgumentException) { null }
-        if (spot?.lat == null || spot.lon == null) return true
+        val spot = weatherSpot(state.value.route?.let(app.routes::find)) ?: return true
         return try {
-            weather(app.askWeather(spot.lat, spot.lon), spot.name) != null
+            val w = app.askFullWeather(spot.lat!!, spot.lon!!)
+            val sent = weather(w, spot.name)
+            if (sent != null) told.value = reportOf(w, spot.name, sent, true)
+            sent != null
         } catch (e: WeatherFailure) {
             false
         }
     }
+
+    /** Always with a position. The own place is the last one the phone knows: no search in the background. */
+    internal suspend fun weatherSpot(route: Saved?): Spot? = try {
+        val store = app.getSharedPreferences("weather", Context.MODE_PRIVATE)
+        fun kept(name: String) = store.getString(name, null)?.let { json.decodeFromString<Spot>(it) }
+        if (route != null) app.weatherSpot(route)
+        else kept("spot")?.let { spot ->
+            if (spot.lat != null) spot else Place.last(app)?.nearly()?.let { (lat, lon) -> Spot(spot.name, lat, lon) } ?: kept("here")
+        }
+    } catch (e: GpxException) { null } catch (e: IOException) { null } catch (e: IllegalArgumentException) { null }
 
     private suspend fun follow(number: Int?, again: Boolean) {
         state.value.walk?.let { walk ->
@@ -635,6 +677,8 @@ class BandHub(private val app: BandNavApp) {
         private const val PLACE_OLD = 12_000L // the phone looks at the GPS every 10 seconds, or more often
         private const val PLACE_AGAIN = 60_000L // standing still; phone.lua waits longer
         const val NEAR_M = 100
+        private const val HELP_AGE = 600_000L
+        private const val HELP_M = 100f
         private const val NEAR_S = 10
         private const val MOVED_M = 8
         private const val DEMO_LONGEST = 600_000L
@@ -642,7 +686,7 @@ class BandHub(private val app: BandNavApp) {
         /** Letters of an invitation that a camera still reads well from a screen, and that a message takes. */
         private const val CODE = 800
         private const val LINK = 3500
-        const val NO_BAND = "No device that BandNav knows is paired with this phone, or Bluetooth is off."
+        const val NO_BAND = "No device yet, or Bluetooth is off. Add one in Devices."
         const val NO_PERMISSION = "BandNav may not use Bluetooth. Allow Nearby devices for BandNav in the settings of the phone."
 
         fun words(s: Follower.Step): String {

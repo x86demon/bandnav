@@ -17,12 +17,27 @@ class CompactPainter(files: FaceFiles, pictures: LookPictures, band: BandRoute) 
     private val narrow = device.layout == Layout.NARROW
     private val M = W / 2
     private val top = if (narrow) 66 else 54
-    private val barY = H - if (narrow) 88 else 58
+    /** On a large watch everything is larger, icons 1.15 times. */
+    private val big = device.big
+    /** The edges of what stands at the left and the right, and the middle of the row with the next turn. */
+    private val L = pick(40, 48)
+    private val R = pick(350, 382)
+    private val ROW = pick(88, 92)
+    private val TS = pick(24, 28)
+    private val barY = H - if (narrow) 88 else pick(58, 64)
     private val hills = route.heights.size >= 2
+
+    private fun pick(a: Int, b: Int) = if (big) b else a
+    private fun k(n: Int) = if (big) floor(n * 1.15 + 0.5).toInt() else n
+    /** Text of a wide screen, y as in words() of compact.lua. */
+    private fun words(c: Canvas, s: String, x: Int, y: Int, size: Int, colour: Int, right: Boolean = false, middle: Boolean = false) = text(c, s, x, y + floor(size * 0.15 + 0.5).toInt(), size, colour, right, middle)
+    /** Text whose digits have their middle on this line. */
+    private fun level(c: Canvas, s: String, x: Int, line: Int, size: Int, colour: Int, right: Boolean = false, middle: Boolean = false) = words(c, s, x, floor(line - 0.724 * size + 0.5).toInt(), size, colour, right, middle)
 
     override fun markerY(panel: Boolean) = if (follow && !(panel && !narrow)) device.low else device.mid
 
     override fun draw(c: Canvas, page: Page, along: Double, look: Look, panel: Boolean, tile: (Int) -> Bitmap?) {
+        shows(look)
         if (page == Page.MAP) return map(c, along, panel, tile)
         box(c, 0, 0, W, H, theme.bg)
         when (page) {
@@ -30,6 +45,7 @@ class CompactPainter(files: FaceFiles, pictures: LookPictures, band: BandRoute) 
             Page.TURN -> if (narrow) turnNarrow(c, along) else turnWide(c, along)
             Page.CLIMB -> climb(c, along)
             Page.AHEAD -> points(c, along)
+            Page.SETTINGS -> settings(c, look)
             else -> trip(c, along)
         }
         head(c, along)
@@ -37,11 +53,18 @@ class CompactPainter(files: FaceFiles, pictures: LookPictures, band: BandRoute) 
 
     override fun head(c: Canvas, along: Double) {
         box(c, 0, 0, W, top, theme.bg)
-        val x = if (narrow) M - 50 else M - 95
-        val y = if (narrow) 29 else 17
-        icon(c, "cg", x, y + 3)
-        text(c, clock(along), x + 30, y, 24, theme.text)
-        if (!narrow) { icon(c, "if", M + 25, y + 4); text(c, BandRoute.metres(total - along), M + 49, y, 24, theme.text) }
+        val hour = clock(along)
+        val gps = if (byPhone) "cg" else "ig"
+        if (narrow) { icon(c, gps, M - 50, 32); return text(c, hour, M - 20, 29, 24, theme.text) }
+        val size = pick(28, 31)
+        val left = BandRoute.metres(total - along)
+        val from = L + k(22) + pick(5, 4)
+        val flag = R - BandText.width(left, size) - pick(27, 28)
+        icon(c, gps, L, 33 - k(22) / 2)
+        level(c, hour, from, 33, size, theme.text)
+        level(c, "63 %", (from + BandText.width("00:00", size) + flag) / 2, 33, pick(20, 22), theme.muted, middle = true)
+        icon(c, "if", flag, 33 - k(20) / 2)
+        level(c, left, R, 33, size, theme.text, right = true)
     }
 
     override fun map(c: Canvas, along: Double, panel: Boolean, tile: (Int) -> Bitmap?) {
@@ -50,36 +73,42 @@ class CompactPainter(files: FaceFiles, pictures: LookPictures, band: BandRoute) 
         for (t in placed(along, panel)) tile(t.id)?.let {
             c.withRotation(-up.toFloat(), t.x + TileGrid.TILE / 2f, t.y + TileGrid.TILE / 2f) { drawBitmap(it, t.x.toFloat(), t.y.toFloat(), picture) }
         }
-        val tx = if (narrow) M - 86 else 24
-        val ty = if (narrow) 72 else 60
+        val ty = if (narrow) 72 else ROW - 28
         marks(c, along, panel, up, ty)
         icon(c, "m" + dir16(route.path.bearing(along - 8, along + 8) - up), M - 24, markerY(panel) - 24)
         val m = band.manoeuvre(along)
         val here = band.here(along).trail
         val change = m.change
-        box(c, tx, ty, if (narrow) 172 else if (change != null) 200 else 142, if (narrow) 46 else 52, theme.bg, 22f)
-        icon(c, "n${m.action}", tx + if (narrow) 0 else 6, ty + if (narrow) 1 else 4)
-        text(c, BandRoute.metres(m.metres), tx + if (narrow) 44 else 54, ty + if (narrow) 8 else 11, 24, theme.text)
-        val nx = tx + if (narrow) 124 else 142
-        val ny = ty + if (narrow) 5 else 8
-        if (change != null) { sign(c, nx, ny, 48, 36, if (change == Trail.NONE) here else change); if (change == Trail.NONE) icon(c, "end", nx, ny) }
-        else if (narrow && here != Trail.NONE) sign(c, nx, ny, 48, 36, here)
-        if (!narrow) {
-            if (here != Trail.NONE) sign(c, W - 90, 62, 58, 43, here)
-            if (follow) icon(c, "z$up", W - 80, 116)
+        val far = BandRoute.metres(m.metres)
+        fun next(x: Int, y: Int, w: Int, h: Int) { sign(c, x, y, w, h, if (change == Trail.NONE) here else change!!); if (change == Trail.NONE) icon(c, "end", x, y) }
+        if (narrow) {
+            val tx = M - 86
+            box(c, tx, ty, 172, 46, theme.bg, 22f)
+            icon(c, "n${m.action}", tx, ty + 1)
+            text(c, far, tx + 44, ty + 8, 24, theme.text)
+            if (change != null) next(tx + 124, ty + 5, 48, 36) else if (here != Trail.NONE) sign(c, tx + 124, ty + 5, 48, 36, here)
+        } else {
+            val x = L + 4 + k(44)
+            val nx = x + BandText.width(far, TS) + 12
+            box(c, L - 14, ty, nx - L + 14 + if (change != null) k(48) + 10 else 2, 56, theme.bg, 24f)
+            icon(c, "n${m.action}", L - 4, ROW - floor(24.5 * (if (big) 1.15 else 1.0) + 0.5).toInt())
+            level(c, far, x, ROW, TS, theme.text)
+            if (change != null) next(nx, ROW - k(36) / 2, k(48), k(36))
+            if (here != Trail.NONE) sign(c, R - k(58), ROW - k(43) / 2, k(58), k(43), here)
+            icon(c, if (follow) "z$up" else "zn", R - k(58) / 2 - k(40) / 2, if (here != Trail.NONE) ROW + k(43) / 2 + 8 else ROW - k(40) / 2)
         }
         bar(c, along, up)
         if (panel && !narrow) {
-            box(c, 0, H - 172, W, 114, theme.bg)
+            val y = barY - 114
+            box(c, 0, y, W, 114, theme.bg)
             if (hills) {
                 val l = band.leg(along)
-                val y = H - 172
-                icon(c, if (l.up) "eu" else "ed", 39, y + 11)
-                text(c, "${rest(l, along)} m", 68, y + 7, 24, theme.text)
-                text(c, BandRoute.metres(l.to - along), M + 14, y + 7, 24, theme.muted, middle = true)
-                text(c, clock(l.to.toDouble()), W - 38, y + 7, 24, theme.muted, right = true)
-                graph(c, l, along, 36, y + 112, 62, 36, (W - 72) / 36)
-            } else text(c, route.flat?.let { if (it > 0) "Flat route, $it m" else "Flat route" } ?: "No heights in this route", M, H - 132, 24, theme.text, middle = true)
+                icon(c, if (l.up) "eu" else "ed", L - 1, y + 11)
+                text(c, "${rest(l, along)} m", L + k(26), y + 7, TS, theme.text)
+                text(c, BandRoute.metres(l.to - along), M + 19, y + 7, TS, theme.muted, middle = true)
+                text(c, clock(l.to.toDouble()), R, y + 7, TS, theme.muted, right = true)
+                graph(c, l, along, 36, y + 112, pick(62, 58), 36, (W - 72) / 36)
+            } else text(c, route.flat?.let { if (it > 0) "Flat route, $it m" else "Flat route" } ?: "No heights in this route", M, y + 40, 24, theme.text, middle = true)
         }
         head(c, along)
     }
@@ -106,12 +135,13 @@ class CompactPainter(files: FaceFiles, pictures: LookPictures, band: BandRoute) 
             text(c, BandText.cut(name, 22, W - 28), M, barY + 8, 22, colour, middle = true)
             return text(c, value, M, barY + 38, 20, theme.muted, middle = true)
         }
-        val x = if (icon != null) 100 else 66
-        val right = W - if (way != null) 102 else 66
-        if (icon != null) icon(c, icon, 63, barY + 9)
-        text(c, BandText.cut(name, 24, right - x - 10 - BandText.width(value, 24)), x, barY + 10, 24, colour)
-        text(c, value, right, barY + 10, 24, theme.text, right = true)
-        if (way != null) icon(c, "j$way", W - 94, barY + 9)
+        val x = L + if (icon != null) k(30) + 8 else 0
+        val right = R - if (way != null) k(30) + 6 else 0
+        val mid = barY + pick(26, 29)
+        if (icon != null) icon(c, icon, L - 1, mid - k(30) / 2)
+        level(c, BandText.cut(name, TS, right - x - 10 - BandText.width(value, TS)), x, mid, TS, colour)
+        level(c, value, right, mid, TS, theme.text, right = true)
+        if (way != null) icon(c, "j$way", R - k(30), mid - k(30) / 2)
     }
 
     private fun marks(c: Canvas, along: Double, panel: Boolean, up: Int, ty: Int) {
@@ -123,7 +153,7 @@ class CompactPainter(files: FaceFiles, pictures: LookPictures, band: BandRoute) 
             val (dx, dy) = when (up) { 90 -> -n to -e; 180 -> -e to n; 270 -> n to e; else -> e to -n }
             val x = floor(M + dx + 0.5).toInt()
             val y = floor(markerY(panel) + dy + 0.5).toInt()
-            if (x < 24 || x > W - 24 || y < ty + 76 || y > barY - 24 || !narrow && follow && x > W - 106 && y < 180) continue
+            if (x < 24 || x > W - 24 || y < ty + 76 || y > barY - 24 || !narrow && x > R - k(58) - 24 && y < ROW + 100) continue
             icon(c, "b" + m.kind.letter, x - 25, y - 25)
             if (--room == 0) return
         }
@@ -135,7 +165,7 @@ class CompactPainter(files: FaceFiles, pictures: LookPictures, band: BandRoute) 
         val p = route.path.at(along)
         val v = route.overview
         icon(c, "o" + dir16(route.path.bearing(along - 8, along + 8)), floor(o.x + (p.x - v.left) / v.mpp - 18).toInt(), floor(o.y + (v.top - p.y) / v.mpp - 18).toInt())
-        text(c, "${kilometres(along.toInt())} of ${kilometres(total)} km", M, H - 50, 24, theme.text, middle = true)
+        text(c, "${kilometres(along.toInt())} of ${kilometres(total)} km", M, pick(400, 460), TS, theme.text, middle = true)
     }
 
     private class Follows(val after: BandRoute.After?, val name: String?, val marked: Boolean) { val soon get() = after?.takeIf { it.metres <= 300 } }
@@ -169,28 +199,31 @@ class CompactPainter(files: FaceFiles, pictures: LookPictures, band: BandRoute) 
     private fun turnWide(c: Canvas, along: Double) {
         val m = band.manoeuvre(along)
         val f = follows(along, m)
-        val mid = floor(H * 0.38).toInt()
-        val big = if (W < 400) 48 else 54
-        icon(c, "h${m.action}", M - floor(W * 0.2).toInt() - 64, mid - 84)
-        text(c, BandRoute.metres(m.metres), M + 8, mid - big, big, theme.text)
-        text(c, TURNS.getValue(m.action), M + 8, mid + 11, 22, theme.muted)
-        val y = floor(H * 0.6).toInt()
-        val first = if (f.name != null) 64 else 0
+        icon(c, "h${m.action}", 53, pick(94, 104))
+        words(c, BandRoute.metres(m.metres), pick(203, 216), pick(110, 118), pick(48, 58), theme.text)
+        words(c, TURNS.getValue(m.action), pick(203, 218), pick(169, 188), pick(22, 26), theme.muted)
+        // The same card as on the Pro bands.
+        val x = pick(20, 24)
+        val y = pick(258, 288)
+        val wide = W - 2 * x
+        val first = if (f.name != null) pick(80, 92) else 0
         val soon = f.soon
         if (f.name == null && soon == null) return
-        box(c, 30, y, W - 60, first + if (soon != null) 64 else 0, theme.card, 24f)
+        box(c, x, y, wide, first + if (soon != null) pick(62, 72) else 0, theme.card, pick(24, 26).toFloat())
+        val left = x + 14
         if (f.name != null) {
-            val far = f.after?.let { BandRoute.metres(it.metres) }.orEmpty()
-            val x = if (f.marked) 64 else 6
-            if (f.marked) sign(c, 48, y + 15, 48, 36, f.after!!.trail)
-            text(c, BandText.cut(f.name, 26, W - 106 - x - BandText.width(far, 22)), 44 + x, y + 16, 26, theme.text)
-            text(c, far, W - 50, y + 19, 22, theme.muted, right = true)
+            val size = pick(26, 31)
+            val at = if (f.marked) pick(70, 78) else 6
+            if (f.marked) sign(c, left + pick(6, 8), y + 6 + pick(17, 20), k(48), k(36), f.after!!.trail)
+            words(c, BandText.cut(f.name, size, wide - 34 - at), left + at, y + 6 + if (f.after != null) 4 else 17, size, theme.text)
+            if (f.after != null) words(c, "for " + BandRoute.metres(f.after.metres), left + at, y + 6 + pick(38, 44), pick(20, 23), theme.muted)
         }
         if (soon != null) {
-            if (f.name != null) box(c, 50, y + 63, W - 100, 2, theme.soft)
-            text(c, "then", 50, y + first + 18, 22, theme.muted)
-            icon(c, if (soon.action == 14) "ef2" else "pn${soon.action}", 108, y + first + 17)
-            text(c, BandText.cut(soon.nextStreet?.takeIf { it != soon.street } ?: soon.nextTrail?.let(::trailName) ?: TURNS.getValue(soon.action), 24, W - 200), 148, y + first + 16, 24, theme.text)
+            val low = y + first + 2
+            if (f.name != null) box(c, x + 20, y + first - 1, wide - 40, 2, theme.soft)
+            words(c, "then", left + 6, low + pick(12, 17), pick(22, 25), theme.muted)
+            icon(c, if (soon.action == 14) "ef2" else "pn${soon.action}", left + pick(64, 73), low + pick(13, 15))
+            words(c, BandText.cut(soon.nextStreet?.takeIf { it != soon.street } ?: soon.nextTrail?.let(::trailName) ?: TURNS.getValue(soon.action), TS, wide - pick(138, 150)), left + pick(104, 116), low + pick(11, 15), TS, theme.text)
         }
     }
 
@@ -227,76 +260,131 @@ class CompactPainter(files: FaceFiles, pictures: LookPictures, band: BandRoute) 
     }
 
     private fun points(c: Canvas, along: Double) {
-        val x = if (narrow) 40 else 66
-        val bottom = H - if (narrow) 96 else 66
-        val step = (bottom - top - 46) / 3
-        val tx = x + 34
-        val room = W - tx - if (narrow) 10 else 50
-        val list = band.ahead(along, 3)
+        val rows = if (narrow) 3 else 4
+        val x = if (narrow) 40 else pick(44, 52)
+        val bottom = if (narrow) H - 96 else pick(392, 452)
+        val step = if (narrow) (bottom - top - 46) / 3 else pick(77, 90)
+        val tx = if (narrow) x + 34 else pick(80, 94)
+        val right = if (narrow) W - 10 else pick(370, 408)
+        val round = k(48)
+        val list = band.ahead(along, rows)
+        val times = list.map { start + band.seconds(0.0, along).toLong() + band.seconds(along, it.at).toLong() }
+        val skies = if (weather(start) == null) times.map { null } else BandText.changes(forecast, times)
         var from = along
         for ((i, p) in list.withIndex()) {
-            box(c, x - 5, bottom - (i + 1) * step, 10, step, theme.trails.getValue(band.trailAfter(from)))
+            box(c, x - k(10) / 2, bottom - (i + 1) * step, k(10), step, theme.trails.getValue(band.trailAfter(from)))
             from = p.at
         }
         for ((i, p) in list.withIndex()) {
             val y = bottom - (i + 1) * step
-            box(c, x - 24, y - 24, 48, 48, theme.soft, 24f)
-            if (p.kind == BandRoute.Kind.COLOUR) box(c, x - 12, y - 12, 24, 24, theme.trails.getValue(p.trail!!), 12f)
-            else icon(c, if (p.kind == BandRoute.Kind.TURN) "n${p.action}" else iconOf(p), x - 22, y - 22)
-            text(c, BandRoute.metres(maxOf(0.0, p.at - along)), tx, y - 24, 27, theme.text)
-            text(c, BandText.cut(what(p), 19, room), tx, y + 8, 19, theme.muted)
-            if (narrow) text(c, clock(p.at), tx, y + 31, 19, theme.text) else text(c, clock(p.at), W - 40, y - 21, 24, theme.text, right = true)
+            box(c, x - round / 2, y - round / 2, round, round, theme.soft, round / 2f)
+            if (p.kind == BandRoute.Kind.COLOUR) box(c, x - round / 4, y - round / 4, round / 2, round / 2, theme.trails.getValue(p.trail!!), round / 4f)
+            else icon(c, if (p.kind == BandRoute.Kind.TURN) "n${p.action}" else iconOf(p), x - round / 2 + 2, y - round / 2 + 2)
+            val far = BandRoute.metres(maxOf(0.0, p.at - along))
+            val temp = skies[i]?.let { "${it.temp}°" }
+            val sky = skies[i]?.kind?.let { "y" + sky(it, times[i]) }
+            if (narrow) {
+                text(c, far, tx, y - 24, 27, theme.text)
+                text(c, BandText.cut(what(p), 19, right - tx), tx, y + 8, 19, theme.muted)
+                text(c, clock(p.at), tx, y + 31, 19, theme.text)
+                if (sky != null) icon(c, sky, tx + 51, y + 29)
+                if (temp != null) text(c, temp, tx + 78, y + 31, 19, theme.muted)
+            } else {
+                val at = right - BandText.width(temp.orEmpty(), pick(20, 23)) - k(26) - 5
+                words(c, far, tx, y - pick(25, 31), pick(27, 32), theme.text)
+                words(c, BandText.cut(what(p), pick(19, 22), if (sky != null) at - 8 - tx else right - tx), tx, y + 6, pick(19, 22), theme.muted)
+                words(c, clock(p.at), right, y - pick(23, 28), pick(24, 28), theme.text, right = true)
+                if (temp != null) words(c, temp, right, y + 6, pick(20, 23), theme.muted, right = true)
+                if (sky != null) icon(c, sky, at, y + pick(7, 6))
+            }
         }
         icon(c, "m0", x - 24, bottom - 24)
         val trail = band.here(along).trail
-        text(c, trailName(trail).let { if (narrow) it.removeSuffix(" trail") else it }, tx, bottom - 13, 21, theme.trails.getValue(trail))
+        val colour = theme.trails.getValue(trail)
+        if (narrow) return text(c, trailName(trail).removeSuffix(" trail"), tx, bottom - 13, 21, colour)
+        words(c, trailName(trail), tx, bottom - pick(13, 15), pick(21, 25), colour)
+        band.heights(along)?.let { words(c, "${it.now} m", right - pick(20, 16), bottom - pick(12, 14), pick(20, 23), theme.muted, right = true) }
+    }
+
+    private fun settings(c: Canvas, look: Look) {
+        val x = pick(20, 24)
+        val tall = pick(102, 122)
+        for ((i, b) in buttons(look, "Screen on").withIndex()) {
+            val y = pick(60, 62) + i * pick(112, 132)
+            val m = y + tall / 2
+            box(c, x, y, pick(350, 384), tall, if (b.on) theme.card else theme.pale, pick(26, 28).toFloat())
+            icon(c, b.icon, x + pick(24, 26), m - k(44) / 2)
+            words(c, b.title, x + pick(88, 96), m - pick(36, 38), pick(20, 24), if (b.on) theme.muted else theme.faint)
+            words(c, b.value, x + pick(88, 96), m - 7, pick(28, 32), if (b.on) theme.text else theme.faint)
+        }
+        words(c, "Tap here for the map", M, pick(402, 460), pick(20, 23), theme.muted, middle = true)
     }
 
     private fun trip(c: Canvas, along: Double) {
-        val x = if (narrow) 12 else 28
-        val w = W - 2 * x
-        val y = top + 8
+        val x = if (narrow) 12 else pick(20, 24)
+        val y = if (narrow) top + 6 else 60
         val walked = band.seconds(0.0, along).toLong()
         val left = band.seconds(along, total.toDouble()).toLong()
         val now = start + walked
         val arrive = now + left
-        val sunset = BandText.sunset(now, route.ground.lat0, route.ground.lon0)
-        val late = if (sunset != null && arrive > sunset) theme.alert else theme.text
-        box(c, x, y, w, 128, theme.card, 24f)
+        val light = BandText.arrival(now, arrive, route.ground.lat0, route.ground.lon0)
+        val words = rain(light, now, arrive) ?: if (narrow) light.short else light.words
+        val colour = if (light.warning) theme.alert else theme.text
+        val sky = weather(now)
+        box(c, x, y, W - 2 * x, if (narrow) 152 else pick(158, 180), theme.card, pick(24, 26).toFloat())
         if (narrow) {
-            text(c, "Arrive", M, y + 11, 20, theme.muted, middle = true)
-            text(c, clock(total.toDouble()), M, y + 35, 46, late, middle = true)
+            // The word, the picture and the temperature stand in the middle together.
+            val a = BandText.width("Arrive", 20)
+            val temp = sky?.let { "${it.temp}°" }.orEmpty()
+            val gap = if (sky == null) 0 else if (sky.kind != null) 34 else 8
+            val at = M - (a + gap + BandText.width(temp, 20)) / 2
+            text(c, "Arrive", at, y + 13, 20, theme.muted)
+            sky?.kind?.let { icon(c, "y" + sky(it, now), at + a + 5, y + 10) }
+            text(c, temp, at + a + gap, y + 13, 20, theme.text)
+            text(c, clock(total.toDouble()), M, y + 41, 46, theme.text, middle = true)
+            text(c, words, M, y + 122, 17, colour, middle = true)
+            daylight(c, 30, top + 106, W - 60, 12, now, arrive, light.end)
         } else {
-            text(c, "Arrive in " + BandText.span(left), x + 20, y + 11, 22, theme.muted)
-            text(c, clock(total.toDouble()), x + 20, y + 37, 48, late)
-            text(c, BandRoute.metres(total - along), W - 48, y + 56, 28, theme.text, right = true)
+            val from = pick(42, 46)
+            val wide = pick(306, 340)
+            words(c, "Arrive in " + BandText.span(left), from, pick(68, 69), pick(24, 27), theme.text)
+            words(c, clock(total.toDouble()), from - 1, pick(90, 95), pick(48, 60), theme.text)
+            sky?.kind?.let { icon(c, "x" + sky(it, now), from + wide - k(36), pick(68, 72)) }
+            if (sky != null) words(c, "${sky.temp}°", from + wide, pick(105, 109), pick(38, 43), theme.text, right = true)
+            words(c, words, from, pick(182, 199), pick(24, 25), colour)
+            daylight(c, from, pick(162, 176), wide, pick(12, 14), now, arrive, light.end)
         }
-        val bx = x + 18
-        val bw = w - 36
-        val by = y + 102
-        val end = maxOf(arrive, sunset ?: arrive)
-        fun at(t: Long) = floor(((t - start).toDouble() / maxOf(1, end - start)).coerceIn(0.0, 1.0) * bw).toInt()
-        box(c, bx, by, bw, 8, theme.soft, 4f)
-        box(c, bx, by, maxOf(8, at(sunset ?: end)), 8, theme.day, 4f)
-        box(c, bx, by, maxOf(8, at(now)), 8, theme.muted, 4f)
-        box(c, bx + minOf(bw - 6, at(now)), by - 5, 6, 18, theme.text, 3f)
 
-        val under = y + 128
         var i = 0
-        fun cell(icon: String, value: String, what: String) {
-            val cx = if (narrow) 62 else 70 + i % 2 * (M - 14)
-            val cy = if (narrow) under + 42 + floor(i * (H - 70 - under - 42) / 2.35).toInt() else under + (H - under - 170) / 2 + 48 + i / 2 * 84
-            val size = if (narrow) 28 else 29
-            icon(c, icon, cx - 31, cy - 20)
+        fun cell(icon: String, w: Int, value: String, what: String) {
             val number = value.substringBefore(' ')
-            text(c, number, cx, cy - size, size, theme.text)
-            if (' ' in value) text(c, value.substringAfter(' '), cx + BandText.width(number, size) + 6, cy - 18, 19, theme.unit)
-            text(c, what, cx, cy + 7, 19, theme.muted)
+            val unit = value.substringAfter(' ', "")
+            if (narrow) {
+                val cy = top + 202 + floor(i * (H - 334) / 2.35).toInt()
+                icon(c, icon, 45 - w / 2, cy - 23)
+                text(c, number, 62, cy - 28, 28, theme.text)
+                text(c, unit, 62 + BandText.width(number, 28) + 6, cy - 20, 19, theme.unit)
+                text(c, what, 62, cy + 7, 19, theme.muted)
+            } else {
+                val cx = pick(64, 78) + i % 2 * pick(171, 184)
+                val cy = (if (hills) pick(258, 278) else pick(270, 292)) + i / 2 * if (hills) pick(65, 76) else pick(80, 88)
+                val size = pick(28, 34)
+                val small = pick(20, 22)
+                icon(c, icon, cx - pick(17, 20) - k(w) / 2, cy - pick(12, 9) - k(22) / 2)
+                val at = cx + pick(4, 0)
+                words(c, number, at, cy - 32, size, theme.text)
+                words(c, unit, at + BandText.width(number, size) + 6, cy - pick(24, 20), small, theme.unit)
+                words(c, what, at, cy + pick(4, 6), small, theme.muted)
+            }
             i++
         }
-        cell("iw", BandRoute.metres(along), "of " + BandRoute.metres(total.toDouble()))
-        if (hills) cell("eu", "${band.heights(along)!!.up} m", "climb left")
-        cell("ib", "63 %", "battery")
-        if (!narrow || !hills) cell("iv", if (walked >= 60 && along >= 50) "${BandRoute.oneDigit(along / walked * 3.6)} km/h" else "--", "average")
+        val heights = if (hills) band.heights(along) else null
+        val speed = if (walked >= 60 && along >= 50) "${BandRoute.oneDigit(along / walked * 3.6)} km/h" else "--"
+        cell("iw", 20, BandRoute.metres(along), if (walked >= 60) "in " + BandText.span(walked) else "walked")
+        if (!narrow) cell("iv", 22, speed, "average")
+        if (heights != null) cell("eu", 22, "${heights.up} m", "climb left")
+        if (heights != null && !narrow) { cell("ed", 22, "${down(along)} m", "descent left"); cell("im", 22, "${heights.now} m", "height") }
+        cell("ib", 22, "63 %", "battery")
+        if (narrow && !hills) cell("iv", 22, speed, "average")
     }
 }

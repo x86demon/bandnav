@@ -96,27 +96,20 @@ class HikeActions(
     val play: () -> Unit, val pause: () -> Unit, val skip: () -> Unit, val speed: (Int) -> Unit,
 )
 
+/** The band gets the place of the phone from the start only when it has no other. During the hike this can be switched. */
+fun setout(route: Saved, usable: Boolean, demo: Boolean = false, together: Together? = null, joining: Boolean = false) = Setout(route, usable && route.look.source == Gps.PHONE, demo, together, joining)
+
 /** Asked before each hike; the last answer is kept. usable: BandNav can connect to the band itself. invited: the secret of the group that this route came from. */
 @Composable
 fun StartSheet(route: Saved, settings: Settings, usable: Boolean, invited: ByteArray?, close: () -> Unit, start: (Setout) -> Unit) {
-    // Without the phone these devices know no place.
-    val needed = !route.look.device.gps
-    var broadcast by rememberSaveable { mutableStateOf(settings.broadcast || needed) }
     var together by rememberSaveable { mutableStateOf(invited != null || settings.together) }
     var name by rememberSaveable { mutableStateOf(settings.myName) }
-    val ready = !together || name.isNotBlank()
-    fun go(demo: Boolean) {
-        if (usable && !needed) settings.broadcast = broadcast
-        if (invited == null) settings.together = together
-        if (together) settings.myName = name.trim()
-        val key = invited ?: ByteArray(Invites.KEY_BYTES).also(SecureRandom()::nextBytes)
-        start(Setout(route, usable && broadcast, demo, if (together) Together(key, name.trim()) else null, joining = invited != null))
-    }
+    val phone = route.look.source == Gps.PHONE
     ChoiceSheet("Start hike", close, button = "Close") {
         Column(Modifier.padding(horizontal = 22.dp), Arrangement.spacedBy(14.dp)) {
-            Text("The phone shows the map and the next turn.${if (usable) " It also connects to the band, which vibrates at turns." else ""}", color = hues.muted)
-            if (usable) BroadcastChoices(broadcast, settings, route) { broadcast = it }
-            Group(ground = hues.sunk) { switch("Hike together", together, "Friends see each other, by Bluetooth") { together = it } }
+            Text(if (phone) "The watch gets its place from the phone, so keep the phone with you." else "The watch shows the way by itself. The phone can show the map too.", color = hues.muted)
+            if (phone && !usable) Note(Icons.warning, "Connect the watch in Devices first", hues.alert)
+            Group(ground = hues.sunk) { switch("Hike together", together, "Friends see each other, by Bluetooth", Icons.people) { together = it } }
             if (together) {
                 Column {
                     Text("Your name for the others", Modifier.padding(bottom = 6.dp), style = Type.strong)
@@ -124,10 +117,12 @@ fun StartSheet(route: Saved, settings: Settings, usable: Boolean, invited: ByteA
                 }
                 Quiet("Only people with your invitation see you. Nothing goes to the internet.")
             }
-            MainButton(if (!together) "Start hike" else if (invited != null) "Start and join" else "Start and invite", Icons.play, Modifier.fillMaxWidth(), enabled = ready) { go(demo = false) }
-            QuietButton("Demo walk", null, Modifier.fillMaxWidth(), enabled = ready) { go(demo = true) }
-            Quiet("The demo walks the route by itself, to try it at home.")
-            if (!usable) Note(Icons.band, if (needed) "${route.look.device.title} needs the GPS of the phone. In Settings choose Send with BandNav and enter the key of the device." else "A band navigates alone, with its own GPS. To send it the GPS of the phone, choose Send with BandNav in Settings and enter the band key.")
+            MainButton(if (!together) "Start" else if (invited != null) "Start and join" else "Start and invite", Icons.play, Modifier.fillMaxWidth(), enabled = !together || name.isNotBlank()) {
+                if (invited == null) settings.together = together
+                if (together) settings.myName = name.trim()
+                val key = invited ?: ByteArray(Invites.KEY_BYTES).also(SecureRandom()::nextBytes)
+                start(setout(route, usable, together = if (together) Together(key, name.trim()) else null, joining = invited != null))
+            }
         }
     }
 }
@@ -139,7 +134,7 @@ private fun BroadcastChoices(on: Boolean, settings: Settings, route: Saved, chan
         Text("Refresh", style = Type.strong)
         Choice(Settings.REFRESH, settings.refresh) { settings.refresh = it }
         Note(Icons.warning, "The band may write every place to its storage, which wears out with use. A longer time is gentler. Near a turn it gets one every 10 s.")
-        Note(Icons.info, "${if (route.look.source == Gps.PHONE) "" else "On the band, set GPS to \"From phone\". "}Until the hike ends, the weather on the band shows wrong numbers.")
+        Note(Icons.info, "${if (route.look.source == Gps.PHONE) "" else if (route.look.large) "On the band, set GPS to \"From phone\". " else "The watch uses it while its own GPS finds nothing. "}Until the hike ends, the weather on the band shows wrong numbers.")
     }
 }
 
@@ -222,7 +217,7 @@ fun HikeScreen(state: BandState, walk: Walk, route: Saved, map: HikeMap, files: 
     if (looking) MapLook(map) { looking = false }
     if (inviting) InviteSheet(route.name, walk.party, now, usable && state.connection == Connection.OFF, { actions.connect(null) }) { invite(false) }
     if (changing) ChoiceSheet("GPS for the band", { changing = false }) {
-        Column(Modifier.padding(horizontal = 22.dp)) { BroadcastChoices(walk.broadcast, settings, route) { settings.broadcast = it; actions.broadcast(it) } }
+        Column(Modifier.padding(horizontal = 22.dp)) { BroadcastChoices(walk.broadcast, settings, route) { actions.broadcast(it) } }
     }
 }
 

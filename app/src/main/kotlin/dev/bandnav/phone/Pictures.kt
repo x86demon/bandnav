@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
 import dev.bandnav.core.Base
+import dev.bandnav.core.Device
 import dev.bandnav.core.Drawing
 import dev.bandnav.core.FaceAssets
 import dev.bandnav.core.IndexedPng
@@ -78,11 +79,12 @@ object AndroidPen : Pen {
 
 /** The scripts and icons of the watchface, and the icons as pictures for the drawn band. */
 class FaceFiles(private val assets: AssetManager) {
-    val all: FaceAssets by lazy { FaceAssets(files("lua"), Base.entries.associateWith { files("icons/${it.name.lowercase()}") }, files("compact"), files("letters")) }
-    private val icons = ConcurrentHashMap<Pair<Base, String>, Bitmap>()
+    val all: FaceAssets by lazy { FaceAssets(files("lua"), Base.entries.associateWith { files("icons/${it.name.lowercase()}") }, files("compact"), files("letters"), Base.entries.associateWith { files("icons/big/${it.name.lowercase()}") }) }
+    private val icons = ConcurrentHashMap<Triple<Base, String, Boolean>, Bitmap>()
 
-    fun icon(base: Base, name: String): Bitmap = icons.getOrPut(base to name) {
-        val png = all.icons.getValue(base).getValue("$name.png")
+    /** As large as this device has it. */
+    fun icon(base: Base, name: String, device: Device = Device.BAND_9_PRO): Bitmap = icons.getOrPut(Triple(base, name, device.big)) {
+        val png = (if (device.big) all.icons(device, base) else all.icons.getValue(base)).getValue("$name.png")
         BitmapFactory.decodeByteArray(png, 0, png.size)
     }
 

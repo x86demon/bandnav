@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.lifecycleScope
 import dev.bandnav.core.Invites
 import kotlinx.coroutines.Dispatchers
@@ -144,7 +145,7 @@ class MainActivity : ComponentActivity() {
         var granted by remember { mutableIntStateOf(0) }
         val nearby = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { asking?.let(::direct); asking = null; granted++ } // a refusal is told there
         fun sendDirect(numbers: List<Int>) = when {
-            !app.bandKey.saved -> { say("Enter the key of the band first: Settings, Band or watch."); model.tab(Screen.SETTINGS) }
+            !app.bandKey.saved -> { say("Connect your band first"); model.tab(Screen.DEVICES) }
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED -> { asking = numbers; nearby.launch(Manifest.permission.BLUETOOTH_CONNECT) }
             else -> direct(numbers)
         }
@@ -152,17 +153,34 @@ class MainActivity : ComponentActivity() {
         // For a hike. Without the location the band stays connected, but nothing can tell it about turns.
         val band by app.hub.state.collectAsState()
         var linking by remember { mutableStateOf<Band?>(null) }
-        fun link(to: Band?) { app.hub.connect(to); if (app.hub.current != null) HikeService.start(this) }
+        // What is open of the devices: the page or the key of one of them.
+        var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
+        var about by rememberSaveable { mutableStateOf<String?>(null) }
+        fun panel(what: Panel, b: Band? = null) { panel = what; about = b?.address }
+        fun link(to: Band?) {
+            fun go() { app.hub.connect(to); if (app.hub.current != null) HikeService.start(this) }
+            // Another one is let go first.
+            if (to != null && app.hub.current.let { it != null && it.address != to.address }) lifecycleScope.launch { app.hub.free(); go() } else go()
+        }
         val permits = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { link(linking) }
         fun connect(to: Band?) {
-            if (!app.bandKey.saved) { say("Enter the key of the band first: Settings, Band or watch."); return model.tab(Screen.SETTINGS) }
+            if (to != null && !app.bandKey.has(to)) return panel(Panel.KEY, to)
+            if (!app.bandKey.saved) { say("Connect your band first"); return model.tab(Screen.DEVICES) }
             val missing = listOfNotNull(
                 Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null,
             ).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
             if (missing.isEmpty()) link(to) else { linking = to; permits.launch(missing.toTypedArray()) }
         }
         val usable = app.settings.direct && app.bandKey.saved
-        val paired = remember(model.stack, asking, granted) { try { app.bands.paired() } catch (e: SecurityException) { null } }
+        // Also when the user comes back from the Bluetooth settings.
+        LifecycleResumeEffect(Unit) { granted++; onPauseOrDispose {} }
+        val paired = remember(model.stack, asking, granted, panel, app.settings.forgotten) { try { app.bands.paired() } catch (e: SecurityException) { null } }
+        val around = listOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
+        val search = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted++ }
+        val searchable = remember(granted, model.stack) { around.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED } }
+        val devices = MyDevices(band, paired, app.bandKey, { search.launch(around.toTypedArray()) }, ::connect, app.hub::disconnect, { panel(Panel.PAGE, it) }, searchable, app.hub::helpGps)
+        // New routes are made for the one used last.
+        LaunchedEffect(band.connection == Connection.ON, band.to?.address) { if (band.connection == Connection.ON) band.to?.device?.takeIf { it in OFFERED && it != app.settings.device }?.let { app.settings.device = it } }
         var setout by remember { mutableStateOf<Setout?>(null) }
         fun allowed(name: String) = checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
         fun setOut(s: Setout) {
@@ -174,8 +192,7 @@ class MainActivity : ComponentActivity() {
                 val right = paired.orEmpty().any { it.device == made }
                 // The connected one cannot show this route, and the right one is paired: change over.
                 if (right && app.hub.current?.device.let { it != null && it != made }) {
-                    app.hub.disconnect()
-                    lifecycleScope.launch { withTimeoutOrNull(10_000) { while (app.hub.current != null) delay(100) }; if (app.hub.state.value.walk != null) { app.hub.connect(); HikeService.start(this@MainActivity) } }
+                    lifecycleScope.launch { app.hub.free(); if (app.hub.state.value.walk != null) { app.hub.connect(); HikeService.start(this@MainActivity) } }
                 } else app.hub.connect()
             }
             if (withBand || allowed(Manifest.permission.ACCESS_FINE_LOCATION) || s.together != null && allowed(Manifest.permission.BLUETOOTH_ADVERTISE)) HikeService.start(this)
@@ -232,16 +249,23 @@ class MainActivity : ComponentActivity() {
                 (fadeIn(tween(260)) + slideInHorizontally(tween(260)) { if (forward) it / 8 else -it / 8 }) togetherWith fadeOut(tween(160))
             }, contentKey = { (stack, editor) -> stack.last() to editor.takeIf { stack.last() == Screen.NEW || stack.last() == Screen.JOIN } }, label = "screen") { (stack, editor) ->
                 when (stack.last()) {
-                    Screen.ROUTES -> RoutesScreen(routes, model.sent, jobs.values.toList(), app.routes, model.weather, band.takeIf { app.settings.direct }, band.walk?.let { it.number to band.next }, BandActions(::connect, app.hub::disconnect), { app.places() }, ::choose, model::tab, RouteActions(
+                    Screen.ROUTES -> RoutesScreen(routes, model.sent, jobs.values.toList(), app.routes, model.weather, band.takeIf { app.settings.direct }, band.walk?.let { it.number to band.next }, app.bandKey.saved, { app.places() }, ::choose, model::tab, model::go, RouteActions(
                         open = { model.open(it.number) }, send = { send(it) }, save = { save(it) },
                         rename = { r, name -> background { app.routes.rename(r.number, cleanName(name)) } }, delete = { r -> if (band.walk?.number == r.number) app.hub.finish(); background { app.routes.delete(r.number) } },
                         weather = model::weatherFor, sendAll = ::sendAll, hike = { if (band.walk?.number == it.number) model.tab(Screen.HIKE) else model.ask(it.number) },
-                    )) { scanning = true }
+                        demo = { if (band.walk == null) startHike(setout(it, usable, demo = true)) else say("End the hike first") },
+                    ), { model.tab(Screen.DEVICES); if (!searchable) devices.allow() }) { scanning = true }
                     Screen.NEW -> editor?.let { EditorScreen(it, jobs, app.regions, busy, band, model::back, ::choose, { finish { send(it.route, true, if (it.noWeather) noWeather("Sent") else null) } }, { finish(weather = false) { say("Saved in Routes") } }) }
                     Screen.JOIN -> editor?.let { JoinScreen(it, jobs, app.regions, busy, model::back) { finish(weather = false) { done -> model.joined(done.route.number) } } }
-                    Screen.REGIONS -> RegionsScreen(app.regions, installed, jobs, model::tab) { model.go(Screen.BROWSE) }
+                    Screen.REGIONS -> RegionsScreen(app.regions, installed, jobs, model::back) { model.go(Screen.BROWSE) }
                     Screen.BROWSE -> BrowseScreen(app.regions, installed, jobs, model::back)
-                    Screen.SETTINGS -> SettingsScreen(app.settings, app.keys, app.bandKey, { provider, key -> WeatherModel.testKey(app.weather(), provider, key) }, band, paired, { nearby.launch(Manifest.permission.BLUETOOTH_CONNECT) }, model::tab) { model.go(Screen.ABOUT) }
+                    Screen.SETTINGS -> SettingsScreen(app.settings, app.keys, { provider, key -> WeatherModel.testKey(app.weather(), provider, key) }, mapsText(installed, jobs.values), model::tab, model::go)
+                    Screen.START -> StartScreen(app.settings, model::back)
+                    Screen.DEVICES -> DevicesScreen(devices, app.settings.direct, app.pairing, remember(granted, app.settings.forgotten) { try { app.bands.forgotten() } catch (e: SecurityException) { emptyList() } }, routes, model::tab, { app.settings.direct = true }) { b ->
+                        app.settings.forgotten -= b.address
+                        granted++
+                        connect(b) // asks for the key first
+                    }
                     Screen.ABOUT -> AboutScreen(model::back)
                     Screen.HIKE -> band.walk?.let { walk ->
                         routes.find { it.number == walk.number }?.let { route ->
@@ -253,13 +277,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val one = paired.orEmpty().find { it.address == about }
+        val shut = { panel = null }
+        when (panel) {
+            Panel.KEY -> one?.let { BandKeySheet(app.bandKey, it, shut, "Connect") { shut(); connect(it) } }
+            Panel.CHANGE -> one?.let { BandKeySheet(app.bandKey, it, { panel = Panel.PAGE }) }
+            Panel.PAGE -> one?.let { b -> DevicePage(devices, b, routes, shut, { panel = Panel.CHANGE }) {
+                if (app.hub.current?.address == b.address) app.hub.disconnect()
+                app.bandKey.remove(b)
+                app.settings.forgotten += b.address
+                shut()
+            } }
+            null -> {}
+        }
         if (scanning) ScanScreen({ scanning = false }) { scanning = false; invitation(it) }
         model.starting?.let(app.routes::find)?.let { StartSheet(it, app.settings, usable, model.invited?.takeIf { i -> i.first == it.number }?.second, { model.ask(null) }, ::startHike) }
         DirectDialog(model.direct, ::connect, { model.direct.stop(); last?.let(::sendDirect) }, model::open) {
             // The other band is let go first; then only bands of the right kind are asked.
             model.direct.stop()
-            app.hub.disconnect()
-            lifecycleScope.launch { withTimeoutOrNull(10_000) { while (app.hub.current != null) delay(100) }; last?.let(::sendDirect) }
+            lifecycleScope.launch { app.hub.free(); last?.let(::sendDirect) }
         }
         asked?.let(app.routes::find)?.let { kept ->
             CheckDevice(kept.look.device, { asked = null }) { sure -> asked = null; if (sure) app.settings.trust(kept.look.device); hand(kept) }
@@ -313,3 +349,6 @@ class MainActivity : ComponentActivity() {
 
     private fun say(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 }
+
+/** KEY: before connecting; CHANGE: from the page of a device. */
+private enum class Panel { KEY, CHANGE, PAGE }

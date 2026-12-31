@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.bandnav.core.FaceSize
+import dev.bandnav.core.Base
 import dev.bandnav.core.MapChoice
 import dev.bandnav.core.Gps
 import dev.bandnav.core.RouteModel
@@ -138,8 +139,8 @@ fun EditorScreen(editor: Editor, jobs: Map<String, Job>, regions: Regions, busy:
             Column(Modifier.fillMaxWidth().background(h.ground).navigationBarsPadding().padding(16.dp, 8.dp, 16.dp, 12.dp), Arrangement.spacedBy(8.dp)) {
                 if (ready) {
                     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-                        Icon(if (editor.look.weather) Icons.sunCloud else if (editor.look.device.gps) Icons.info else Icons.phone, null, Modifier.size(18.dp), h.muted)
-                        Quiet(if (editor.look.weather) "The forecast is stored when you send" else if (editor.look.device.gps) "Without a forecast" else "Keep the phone with you on the hike")
+                        Icon(if (!editor.look.device.gps) Icons.phone else if (editor.look.weather) Icons.sunCloud else Icons.info, null, Modifier.size(18.dp), h.muted)
+                        Quiet(if (!editor.look.device.gps) "Keep the phone with you on the hike" else if (editor.look.weather) "The forecast is stored when you send" else "Without a forecast")
                     }
                     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(3.dp)) {
                         MainButton(sendTo(editor.direct, editor.look.device), Icons.band, Modifier.weight(1f), enabled = !editor.tooLarge && !editor.changing, split = true) { if (editor.reason == null) open = Choices.DEVICE else if (!busy) { saving = false; send() } }
@@ -169,6 +170,7 @@ fun EditorScreen(editor: Editor, jobs: Map<String, Job>, regions: Regions, busy:
     when (open) {
         Choices.LOOK -> ChoiceSheet("Look", close, low = true) {
             SchemeRow(editor.look.scheme, editor::choose) { s -> editor.thumbs[s.id]?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } }
+            DarkIsLighter(editor.look)
             LayerSwitches(editor.look, Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp), editor::choose)
             if (editor.look.buildings && editor.withoutBuildings.isNotEmpty()) OldMaps(editor.withoutBuildings, "Buildings need a new map", jobs, regions)
             else if (editor.withoutStreets.isNotEmpty()) OldMaps(editor.withoutStreets, "Street names need a new map", jobs, regions)
@@ -288,8 +290,9 @@ private fun Problems(editor: Editor) {
     if (editor.reduced && editor.buildProblem == null) Note(
         Icons.warning, "This route is very long. The watchface has only the map with north up: it does not turn with the route.", hues.alert, side,
     ) else if (editor.zoomedOut && editor.buildProblem == null) Note(
-        Icons.map, "Long route: the map is zoomed out to fit the band." + if (editor.closer) " ${if (editor.look.large) "With one map direction" else "With north up"} it is closer." else "", hues.tint, side,
+        Icons.map, "Long route: the map is zoomed out to fit the band." + if (editor.closer) " ${if (editor.look.large || editor.look.map == MapChoice.BOTH) "With one map direction" else "With north up"} it is closer." else "", hues.tint, side,
     )
+    if (editor.single && editor.buildProblem == null) Note(Icons.map, "Route too long for both maps", hues.tint, side)
     if (editor.withoutMap && !editor.hasMap) Note(Icons.warning, "A part of the map is missing. There the watchface shows only the line of the route.", hues.alert, side)
 }
 
@@ -405,6 +408,12 @@ fun SchemeRow(chosen: String?, choose: (Scheme) -> Unit, first: Triple<String, S
         if (first != null) item("first") { SchemePicture(first.first, chosen == null, first.third) { picture(first.second) } }
         items(Schemes.all, { it.id }) { s -> SchemePicture(s.title, s.id == chosen, { choose(s) }) { picture(s) } }
     }
+}
+
+/** Beside a light look: black pixels need no power. */
+@Composable
+fun DarkIsLighter(look: Look) {
+    if (Schemes.all.find { it.id == look.scheme }?.base == Base.LIGHT) Quiet("Dark saves battery", Modifier.padding(start = 20.dp, top = 10.dp))
 }
 
 @Composable

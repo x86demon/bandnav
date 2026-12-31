@@ -31,7 +31,7 @@ import dev.bandnav.core.MapChoice
 @Composable
 fun DirectionChoices(look: Look, size: (MapChoice) -> Pair<Long, Boolean>?, fits: (MapChoice) -> Boolean = { true }, change: (Look) -> Unit) = Column(Modifier.padding(horizontal = 16.dp).selectableGroup(), Arrangement.spacedBy(8.dp)) {
     for ((choice, title, line) in listOfNotNull(
-        Triple(MapChoice.BOTH, "Follows route and north up", "You choose on the band").takeIf { look.large },
+        Triple(MapChoice.BOTH, "Follows route and north up", "You choose on the ${if (look.large) "band" else "watch"}").takeIf { look.device.bothMaps },
         Triple(MapChoice.ROUTE, "Follows route", "The way ahead is mostly up"),
         Triple(MapChoice.NORTH, "North up", "Like a paper map, best for long routes"),
     )) fits(choice).let { can -> Direction(look.map == choice, title, if (can) line else "Too many map pictures for this route", if (can) size(choice) else null, can) { change(look.copy(map = choice)) } }
@@ -44,9 +44,9 @@ fun ScreenChoices(look: Look, change: (Look) -> Unit) = Column(Modifier.padding(
     Group(ground = hues.sunk) {
         if (Page.OVERVIEW in look.device.pages) switch("Overview", look.overview, "The whole route in one picture") { change(look.copy(overview = it)) }
         switch("Next turn", look.turn, "A large arrow, the new street or trail") { change(look.copy(turn = it)) }
-        switch("Ahead", look.ahead, if (look.large) "The next points with time and weather" else "The next points with the time") { change(look.copy(ahead = it)) }
-        switch("Trip", look.trip, if (look.large) "Arrival, sunset, climb and battery" else "Arrival, climb and battery") { change(look.copy(trip = it)) }
-        if (look.large) switch("Settings", look.settings, "Map, GPS and vibration on the band") { change(look.copy(settings = it)) }
+        switch("Ahead", look.ahead, "The next points with time and weather") { change(look.copy(ahead = it)) }
+        switch("Trip", look.trip, "Arrival, sunset, climb and battery") { change(look.copy(trip = it)) }
+        if (Page.SETTINGS in look.device.pages) switch("Settings", look.settings, if (look.large) "Map, GPS and vibration on the band" else "Map, GPS and vibration on the watch") { change(look.copy(settings = it)) }
     }
     Quiet("The map ${if (Page.CLIMB in look.device.pages) "and the climb are" else "is"} always there. A tap on the band shows the next screen.", Modifier.padding(start = 6.dp, top = 10.dp))
 }
@@ -61,31 +61,43 @@ fun Look.layersText(): String = listOfNotNull("Streams".takeIf { streams }, "tra
 fun StartChoices(look: Look, service: String?, change: (Look) -> Unit) = Column(Modifier.padding(horizontal = 16.dp)) {
     Group(ground = hues.sunk) {
         if (look.device.gps) line { GpsChoice(look, change) } else line { Column { IconLine(null, "GPS", "From the phone"); Quiet(PHONE_GPS, Modifier.padding(top = 6.dp)) } }
-        switch("Vibration", look.vibrates, "Turns, trail changes, off the route, finish. Only while the screen is on.${if (look.device.tested) "" else " Not tried on this device yet."}") { change(look.vibrating(it)) }
-        if (look.large) switch("Store the forecast", look.forecast, service?.let { "$it, fetched when you send the watchface" } ?: "Fetched when you send the watchface") { change(look.copy(forecast = it)) }
+        switch("Vibration", look.vibrates, "Turns, trail changes, off the route, finish. ${if (look.device.awake) "Also with a dark screen." else "Only while the screen is on."}${if (look.device.tested || look.device.awake) "" else " Not tried on this device yet."}") { change(look.vibrating(it)) }
+        switch("Store the forecast", look.forecast, service?.let { "$it, fetched when you send the watchface" } ?: "Fetched when you send the watchface") { change(look.copy(forecast = it)) }
     }
-    if (look.large && look.settings) Quiet("You can change GPS and vibration on the band later.", Modifier.padding(start = 6.dp, top = 10.dp))
+    if (look.device.gps && Page.SETTINGS in look.pages()) Quiet("You can change GPS and vibration on the ${if (look.large) "band" else "watch"} later.", Modifier.padding(start = 6.dp, top = 10.dp))
 }
 
-private const val PHONE_GPS = "Keep the phone with you. BandNav sends its place during a hike, with Broadcast GPS switched on."
+private const val PHONE_GPS = "Keep the phone with you. BandNav sends its place during a hike, with Broadcast GPS on."
 
 @Composable
 fun GpsChoice(look: Look, change: (Look) -> Unit, icon: ImageVector? = null) = Column {
     IconLine(icon, "GPS")
     Choice(listOf(Gps.ALWAYS to "Always on", Gps.SCREEN to "Screen on", Gps.PHONE to "Phone"), look.gps, Modifier.padding(vertical = 9.dp), ground = if (icon == null) hues.card else hues.sunk) { change(look.copy(gps = it)) }
     Quiet(when (look.gps) {
-        Gps.ALWAYS -> "The band knows your position at once, and counts the walked distance."
-        Gps.SCREEN -> "Saves battery. The position needs time to come back, and walked distance is not counted."
-        Gps.PHONE -> "BandNav sends the place of the phone while the band is connected and Broadcast GPS is on. The GPS of the band stays off."
+        Gps.ALWAYS -> if (look.device.awake) "Also with a dark screen. Stops there when you rest, finish or leave the route." else if (look.large) "The band knows your position at once, and counts the walked distance." else "The watch knows your position at once."
+        Gps.SCREEN -> "Saves battery. The position needs time to come back${if (look.large) ", and walked distance is not counted" else if (look.device.awake) ", and there is no vibration in the dark" else ""}."
+        Gps.PHONE -> "BandNav sends the place of the phone while the ${if (look.large) "band" else "watch"} is connected and Broadcast GPS is on. Its own GPS stays off."
     })
 }
 
 @Composable
 fun Quiet(text: String, modifier: Modifier = Modifier) = Text(text, modifier, color = hues.muted, style = Type.small)
 
+/** One of several, in a sheet. */
+@Composable
+fun Pick(on: Boolean, title: String, line: String?, choose: () -> Unit) = Direction(on, title, line, null, true, choose)
+
+@Composable
+fun GpsChoices(look: Look, change: (Look) -> Unit) = Column(Modifier.padding(horizontal = 16.dp).selectableGroup(), Arrangement.spacedBy(8.dp)) {
+    for ((gps, line) in listOf(Gps.ALWAYS to "Position at once, counts the distance", Gps.SCREEN to "Saves battery, waits for the position", Gps.PHONE to "Saves the most, keep the phone with you"))
+        Pick(look.gps == gps, gps.title, line) { change(look.copy(gps = gps)) }
+}
+
+val Gps.title get() = when (this) { Gps.ALWAYS -> "Always on"; Gps.SCREEN -> "With the screen"; Gps.PHONE -> "From the phone" }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Direction(on: Boolean, title: String, line: String, size: Pair<Long, Boolean>?, can: Boolean, choose: () -> Unit) {
+private fun Direction(on: Boolean, title: String, line: String?, size: Pair<Long, Boolean>?, can: Boolean, choose: () -> Unit) {
     val h = hues
     val shape = RoundedCornerShape(24.dp)
     Row(
@@ -101,7 +113,7 @@ private fun Direction(on: Boolean, title: String, line: String, size: Pair<Long,
                 Text(title, Modifier.padding(end = 8.dp), color = if (can) h.ink else h.muted, style = Type.strong)
                 size?.let { Text(sizeText(it), color = if (on) h.ink else h.muted, style = Type.small) }
             }
-            Quiet(line, Modifier.padding(top = 2.dp))
+            if (line != null) Quiet(line, Modifier.padding(top = 2.dp))
         }
     }
 }
