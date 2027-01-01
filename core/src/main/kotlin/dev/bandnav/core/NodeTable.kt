@@ -1,72 +1,43 @@
 package dev.bandnav.core
 
-import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 
-/**
- * Collects node numbers and notes which of them came more than once: only there can paths meet.
- * Kept as short sorted runs of number * 2 + shared, about 2 bytes for each.
- */
-internal class NodeIds {
-    private val buffer = LongArray(1 shl 21)
-    private var used = 0
-    private val runs = ArrayList<ByteArray>()
+/** Collects node numbers and notes which of them came more than once: only there can paths meet. */
+internal class NodeIds(private val scratch: Scratch) {
+    private val all = SortedLongs(scratch)
 
     fun add(id: Long) {
         if (id !in 1..MAX_ID) throw damaged()
-        if (used == buffer.size) flush()
-        buffer[used++] = id shl 1
+        all.add(id)
     }
 
-    /** All numbers once, in order. */
+    /** All numbers once, in order, as number * 2 + shared: about 2 bytes for each. */
     fun toTable(): NodeTable {
-        flush()
-        val merged = Run()
-        val cursors = runs.map(::Cursor).filter { it.next() }.toMutableList()
-        while (cursors.isNotEmpty()) {
-            var least = 0
-            for (i in 1 until cursors.size) if (cursors[i].value < cursors[least].value) least = i
-            merged.add(cursors[least].value)
-            if (!cursors[least].next()) cursors.removeAt(least)
+        val file = scratch.file()
+        val out = Appender(file)
+        var count = 0
+        var written = 0L
+        var last = 0L
+        var shared = 0L
+        fun put() {
+            if (last == 0L) return
+            val value = last * 2 + shared
+            out.varint(value - written)
+            written = value
+            if (++count == NodeTable.MOST) throw RegionException("This region is too large.")
         }
-        runs.clear()
-        return NodeTable(merged.finish(), merged.count)
-    }
-
-    private fun flush() {
-        buffer.sort(0, used)
-        runs += Run().apply { for (i in 0 until used) add(buffer[i]) }.finish()
-        used = 0
+        all.each { id -> if (id == last) shared = 1 else { put(); last = id; shared = 0 } }
+        put()
+        out.flush()
+        return NodeTable(file.mapped(), count, scratch.file().zeros(count * 8L).mapped())
     }
 
     private companion object {
         const val MAX_ID = 1L shl 50
     }
 
-    private class Run {
-        private val bytes = ByteArrayOutputStream()
-        private var written = 0L
-        private var last = -1L
-        var count = 0
-            private set
-
-        fun add(value: Long) {
-            if (last >= 0 && value shr 1 == last shr 1) { last = last or 1; return }
-            put()
-            last = value
-            count++
-        }
-
-        fun finish(): ByteArray { put(); return bytes.toByteArray() }
-
-        private fun put() {
-            if (last < 0) return
-            bytes.varint(last - written)
-            written = last
-        }
-    }
-
-    /** Goes through the numbers of a run, from any place whose value is known. */
-    class Cursor(private val bytes: ByteArray) {
+    /** Goes through the packed numbers, from any place whose value is known. */
+    class Cursor(private val bytes: ByteBuffer) {
         var pos = 0
             private set
         var value = 0L
@@ -75,11 +46,11 @@ internal class NodeIds {
         fun moveTo(pos: Int, value: Long) { this.pos = pos; this.value = value }
 
         fun next(): Boolean {
-            if (pos == bytes.size) return false
+            if (pos == bytes.limit()) return false
             var delta = 0L
             var shift = 0
             do {
-                val b = bytes[pos++].toInt()
+                val b = bytes.get(pos++).toInt()
                 delta = delta or ((b and 0x7F).toLong() shl shift)
                 shift += 7
             } while (b < 0)
@@ -91,15 +62,13 @@ internal class NodeIds {
 
 /**
  * Positions of the collected nodes, in 1e-7 degrees. A region with buildings has some 15 million nodes, so their numbers stay
- * packed as they came from NodeIds, and every 32nd of them is also kept as it is, to search from there.
+ * packed as they came from NodeIds, and every 32nd of them is also kept as it is, to search from there. positions: 8 zero bytes for each.
  */
-internal class NodeTable(packed: ByteArray, private val size: Int) {
+internal class NodeTable(packed: ByteBuffer, private val size: Int, private val positions: ByteBuffer) {
     private val walk = NodeIds.Cursor(packed)
     private val search = NodeIds.Cursor(packed)
     private val values = LongArray(size / BLOCK + 1) // number * 2 + shared before each block
     private val places = IntArray(size / BLOCK + 1)
-    private val lat = IntArray(size) { MISSING }
-    private val lon = IntArray(size)
     private var at = 0
     private var last = 0L
 
@@ -117,8 +86,8 @@ internal class NodeTable(packed: ByteArray, private val size: Int) {
         last = id
         while (at < size && walk.value shr 1 < id) { at++; walk.next() }
         if (at == size || walk.value shr 1 != id) return
-        this.lat[at] = lat
-        this.lon[at] = lon
+        positions.putInt(at * 8, lat xor MISSING) // so that zero means missing
+        positions.putInt(at * 8 + 4, lon)
     }
 
     private fun rewind(block: Int) {
@@ -145,13 +114,13 @@ internal class NodeTable(packed: ByteArray, private val size: Int) {
         for (i in block * BLOCK until minOf(size, (block + 1) * BLOCK)) {
             search.next()
             val here = search.value shr 1
-            if (here >= id) return if (here == id && lat[i] != MISSING) i else -1
+            if (here >= id) return if (here == id && lat(i) != MISSING) i else -1
         }
         return -1
     }
 
-    fun lat(i: Int): Int = lat[i]
-    fun lon(i: Int): Int = lon[i]
+    fun lat(i: Int): Int = positions.getInt(i * 8) xor MISSING
+    fun lon(i: Int): Int = positions.getInt(i * 8 + 4)
 
     /** The number of a node where several ways can meet, or 0. */
     fun sharedId(i: Int): Long {
@@ -160,8 +129,9 @@ internal class NodeTable(packed: ByteArray, private val size: Int) {
         return if (search.value and 1 == 1L) search.value shr 1 else 0
     }
 
-    private companion object {
-        const val MISSING = Int.MIN_VALUE
-        const val BLOCK = 32
+    companion object {
+        const val MOST = Int.MAX_VALUE / 8
+        private const val MISSING = Int.MIN_VALUE
+        private const val BLOCK = 32
     }
 }

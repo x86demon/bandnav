@@ -41,7 +41,7 @@ internal object RegionFormat {
     fun lon(column: Int): Long = (column * 300_000L - 1_800_000_000) / BUILDING_UNIT
 }
 
-internal class RegionWriter(private val file: File) : Closeable {
+internal class RegionWriter(private val file: File, scratch: Scratch) : Closeable {
     private val out = BufferedOutputStream(FileOutputStream(file), 1 shl 16)
     private var at = 0L
     private val record = ByteArrayOutputStream()
@@ -49,8 +49,9 @@ internal class RegionWriter(private val file: File) : Closeable {
     private val names = LinkedHashMap<String, Int>()
     private val counts = IntArray(5)
     private val buildings = TreeMap<Long, Cell>() // by place, so that the file does not depend on the order of the map
-    private var places = LongArray(1 shl 16) // cell in the upper half, feature in the lower
-    private var placeCount = 0
+    private val places = SortedLongs(scratch) // cell in the upper half, feature in the lower
+    private var list = LongArray(1 shl 8) // the places of one feature, and at the end of one cell
+    private var listed = 0
 
     init { put { write(ByteArray(RegionFormat.HEADER)) } }
 
@@ -142,20 +143,20 @@ internal class RegionWriter(private val file: File) : Closeable {
             varint(names.size.toLong())
             for (n in names.keys) text(n)
         }
-        places.sort(0, placeCount)
         val directory = ByteArrayOutputStream()
-        var i = 0
-        while (i < placeCount) {
-            val cell = (places[i] ushr 32).toInt()
-            directory.write(ByteBuffer.allocate(8).putInt(cell).putInt(at.toInt()).array())
-            var end = i
-            while (end < placeCount && (places[end] ushr 32).toInt() == cell) end++
+        listed = 0
+        fun cell() {
+            if (listed == 0) return
+            directory.write(ByteBuffer.allocate(8).putInt((list[0] ushr 32).toInt()).putInt(at.toInt()).array())
             put {
-                varint((end - i).toLong())
+                varint(listed.toLong())
                 var last = 0L
-                while (i < end) { val f = places[i++] and 0xFFFFFFFFL; varint(f - last); last = f }
+                for (i in 0 until listed) { val f = list[i] and 0xFFFFFFFFL; varint(f - last); last = f }
             }
+            listed = 0
         }
+        places.each { if (listed > 0 && it ushr 32 != list[0] ushr 32) cell(); enlist(it) }
+        cell()
         val directoryAt = at
         put { directory.writeTo(this) }
         out.close()
@@ -198,18 +199,20 @@ internal class RegionWriter(private val file: File) : Closeable {
     }
 
     private fun placeNodes(nodes: IntArray, table: NodeTable) {
-        val first = placeCount
+        listed = 0
         for (n in nodes) {
             val row = RegionFormat.row(table.lat(n))
             val column = RegionFormat.column(table.lon(n))
             val key = key(row, column)
-            if ((placeCount - 1 downTo first).none { places[it] == key }) place(row, column)
+            if ((listed - 1 downTo 0).none { list[it] == key }) { enlist(key); places.add(key) }
         }
     }
 
-    private fun place(row: Int, column: Int) {
-        if (placeCount == places.size) places = places.copyOf(placeCount * 2)
-        places[placeCount++] = key(row, column)
+    private fun place(row: Int, column: Int) = places.add(key(row, column))
+
+    private fun enlist(value: Long) {
+        if (listed == list.size) list = list.copyOf(listed * 2)
+        list[listed++] = value
     }
 
     private fun key(row: Int, column: Int) = ((row * RegionFormat.COLUMNS + column).toLong() shl 32) or at

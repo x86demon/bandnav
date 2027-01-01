@@ -228,7 +228,7 @@ fun MapSheet(wanted: List<Region>, missing: Missing, regions: Regions, close: ()
     val h = hues
     val bytes = missing.bytes
     val mobile = remember(missing) { regions.onMobileData() }
-    val noRoom = remember(missing) { bytes?.let(regions::noRoom) }
+    val noRoom = remember(missing) { bytes?.let { regions.noRoom(it) } }
     var more by rememberSaveable { mutableStateOf(false) }
     val memory = LocalContext.current.getSystemService(ActivityManager::class.java).largeMemoryClass
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = h.card, shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)) {
@@ -248,7 +248,7 @@ fun MapSheet(wanted: List<Region>, missing: Missing, regions: Regions, close: ()
             }
             missing.problem?.let { Note(Icons.warning, it, h.alert) }
             noRoom?.let { Note(Icons.warning, it, h.alert) }
-            if (missing.remotes.values.any { it.bytes / 1_000_000 > memory * 0.8 }) Note(Icons.warning, "This is a large region. Preparing it may need more memory than this phone gives to an app.", h.alert)
+            if (missing.remotes.values.any { it.bytes / 1_000_000 > memory * 3 }) Note(Icons.warning, "This is a large region. Preparing it may need more memory than this phone gives to an app.", h.alert)
             if (mobile && bytes != null) Note(Icons.warning, "You are on mobile data. This download can be expensive.", h.alert)
             if (more) {
                 Note(Icons.phone, "BandNav keeps only what it can draw, and names of places, about a third of the size.")

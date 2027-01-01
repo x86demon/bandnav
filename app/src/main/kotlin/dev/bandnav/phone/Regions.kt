@@ -106,8 +106,9 @@ class Regions(private val context: Context, files: File) {
     }
 
     /** Null when there is room, or a sentence for the user. */
-    fun noRoom(bytes: Long): String? {
-        val needed = bytes + bytes * 2 / 5 + 50_000_000 // the download, the finished region beside it, and a reserve
+    fun noRoom(bytes: Long, whole: Long = bytes): String? {
+        // What is still to load, then for the whole region its temporary files (nine tenths) and the finished file beside it, and a reserve.
+        val needed = bytes + whole * 13 / 10 + 50_000_000
         val free = downloads.usableSpace
         return if (free >= needed) null else "Not enough space: about ${megabytes(needed)} needed for a moment, ${megabytes(free)} free."
     }
@@ -163,7 +164,7 @@ class Regions(private val context: Context, files: File) {
             } catch (e: IOException) {
                 if (stopped.get()) { step(id) { it.copy(stage = Stage.WAITING) }; throw CancellationException("stopped") }
                 val gone = part(id).length() == 0L && attempt >= 5
-                val room = jobsFlow.value[id]?.let { noRoom(it.bytes - part(id).length()) }
+                val room = jobsFlow.value[id]?.let { noRoom(it.bytes - part(id).length(), it.bytes) }
                 when {
                     room != null -> { fail(id, room); Outcome.DONE }
                     gone || attempt >= 20 -> { fail(id, "The connection keeps breaking. Try again later."); Outcome.DONE }
@@ -177,7 +178,7 @@ class Regions(private val context: Context, files: File) {
                 fail(id, e.message!!)
                 Outcome.DONE
             } catch (e: OutOfMemoryError) {
-                fail(id, "This region is too large to prepare on this phone. Look for a smaller one inside it.")
+                fail(id, "This region needs more memory than this phone gives to an app.")
                 part(id).delete()
                 Outcome.DONE
             } finally {
@@ -192,7 +193,7 @@ class Regions(private val context: Context, files: File) {
         if (!job.active) return
         var tries = 0
         while (!job.checked) {
-            noRoom(job.bytes - part.length())?.let { throw DownloadException(it) }
+            noRoom(job.bytes - part.length(), job.bytes)?.let { throw DownloadException(it) }
             step(id) { it.copy(stage = Stage.LOADING, problem = null) }
             try {
                 downloader.fetch(Remote(job.url, job.bytes, job.etag, job.md5), part, { done -> show(id) { it.copy(done = done) } }, stopped)

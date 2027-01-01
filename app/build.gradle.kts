@@ -15,8 +15,8 @@ android {
         applicationId = "dev.bandnav.phone"
         minSdk = 31
         targetSdk = 36
-        versionCode = 35
-        versionName = "0.10"
+        versionCode = 36
+        versionName = "0.10.1"
     }
     // The key of the releases is not in the repository. BANDNAV_SIGNING names a file with storeFile, storePassword and keyAlias; without it the release stays unsigned.
     val signing = providers.environmentVariable("BANDNAV_SIGNING").orNull?.let(::File)

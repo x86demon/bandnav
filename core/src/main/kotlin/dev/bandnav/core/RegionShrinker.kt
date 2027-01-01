@@ -17,7 +17,7 @@ public class RegionShrinker {
     public fun shrink(pbf: File, out: File, progress: (Float) -> Unit, cancelled: () -> Boolean): RegionInfo {
         val part = File(out.path + ".part")
         try {
-            val info = PbfFile(pbf, cancelled).use { map -> RegionWriter(part).use { copy(map, it, progress) } }
+            val info = PbfFile(pbf, cancelled).use { map -> Scratch(out).use { scratch -> RegionWriter(part, scratch).use { copy(map, it, scratch, progress) } } }
             if (!part.renameTo(out)) throw IOException("cannot rename to ${out.name}")
             return info
         } finally {
@@ -25,7 +25,7 @@ public class RegionShrinker {
         }
     }
 
-    private fun copy(map: PbfFile, out: RegionWriter, progress: (Float) -> Unit): RegionInfo {
+    private fun copy(map: PbfFile, out: RegionWriter, scratch: Scratch, progress: (Float) -> Unit): RegionInfo {
         // The first scan reads everything, because only then it is known what is in which block.
         val relations = Relations()
         map.scan(relations) { progress((it * FIRST).toFloat()) }
@@ -34,11 +34,11 @@ public class RegionShrinker {
         val all = 2 * ways + nodes
         fun part(from: Double, size: Double): (Float) -> Unit = { progress((FIRST + (1 - FIRST) * (from + size * it) / all).toFloat()) }
 
-        val needed = NodeIds()
+        val needed = NodeIds(scratch)
         map.scan(NeededNodes(relations, needed), part(0.0, ways))
         val table = needed.toTable()
         map.scan(Nodes(table, out), part(ways, nodes))
-        val writer = Ways(relations, table, out)
+        val writer = Ways(relations, table, out, scratch)
         map.scan(writer, part(ways + nodes, ways))
         writer.writeAreas()
         return out.finish()
@@ -79,8 +79,10 @@ public class RegionShrinker {
         }
     }
 
-    private class Ways(private val relations: Relations, private val table: NodeTable, private val out: RegionWriter) : OsmVisitor(Kind.WAY) {
-        private val outlines = HashMap<Long, IntArray>()
+    private class Ways(private val relations: Relations, private val table: NodeTable, private val out: RegionWriter, scratch: Scratch) : OsmVisitor(Kind.WAY) {
+        private val outlines = HashMap<Long, Long>() // where in the file: the number of nodes, then the nodes
+        private val outlineFile = scratch.file()
+        private val outlineOut = Appender(outlineFile)
 
         override fun way(id: Long, refs: LongArray, count: Int, tags: Tags) {
             val role = role(tags, id in relations.trails)
@@ -106,7 +108,11 @@ public class RegionShrinker {
             }
             if (forest) writeForest(-id, listOf(nodes))
             if (building) writeBuilding(listOf(nodes))
-            if (member) outlines[id] = nodes
+            if (member) {
+                outlines[id] = outlineOut.at
+                outlineOut.int(n)
+                for (node in nodes) outlineOut.int(node)
+            }
         }
 
         /** Borders of forests are only drawn, so 3 m, two pixels, are close enough. It saves a tenth of the file. */
@@ -132,7 +138,10 @@ public class RegionShrinker {
         private fun area(ring: List<Pos>) = abs(ring.zipWithNext { a, b -> a.x * b.y - b.x * a.y }.sum()) / 2
 
         fun writeAreas() {
-            fun rings(members: LongArray) = Rings.join(members.asList().mapNotNull(outlines::get))
+            outlineOut.flush()
+            val lines = outlineFile.mapped()
+            fun line(at: Long) = IntArray(lines.getInt(at.toInt())) { lines.getInt(at.toInt() + 4 * (it + 1)) }
+            fun rings(members: LongArray) = Rings.join(members.asList().mapNotNull { way -> outlines[way]?.let(::line) })
             for ((id, members) in relations.forests) writeForest(id, rings(members))
             for (members in relations.buildings) writeBuilding(rings(members))
         }
